@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Turn keep-cache-warm on/off for the current Claude Code session and show its status.
+
+  keep_warm.py on [--until 12:00 | --until "2026-10-09 12:00" | --for 3h] [--idle-min 50]
+      (on again while it is on moves the deadline; --idle-min keeps its current value unless given)
+  keep_warm.py off
+  keep_warm.py status
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import keep_warm_state as kw  # noqa: E402
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Keep the prompt cache of this session warm")
+    parser.add_argument("action", choices=("on", "off", "status"))
+    parser.add_argument("--until", help='until when: "12:00" (the next one) or "2026-10-09 12:00"')
+    parser.add_argument("--for", dest="duration", help="for how long: 3h, 90m (default 12h)")
+    parser.add_argument("--idle-min", type=float,
+                        help="wake the session after this many idle minutes "
+                             "(default 50, or the current one when keep-warm is already on)")
+    parser.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID"))
+    args = parser.parse_args()
+    if not args.session:
+        sys.exit("no CLAUDE_CODE_SESSION_ID: run this from Bash inside a Claude Code session or pass --session")
+    if not kw.valid_session_id(args.session):
+        sys.exit(f"bad session id {args.session!r}: only letters, digits, '-' and '_' are allowed")
+    return {"on": turn_on, "off": turn_off, "status": status}[args.action](args)
+
+
+def turn_on(args):
+    previous = kw.load_state(args.session)
+    if previous and previous.get("until", 0) < time.time():
+        previous = None
+    idle_min = args.idle_min
+    if idle_min is None:
+        idle_min = previous["idle_min"] if previous else kw.DEFAULT_IDLE_MIN
+    if not 0.5 <= idle_min <= 58:
+        sys.exit("--idle-min must be 0.5..58: the cache lives 60 minutes")
+    try:
+        deadline = kw.parse_deadline(args.until, args.duration)
+    except ValueError as error:
+        sys.exit(f"bad deadline: {error}")
+    if deadline <= datetime.now():
+        sys.exit(f"{deadline:%Y-%m-%d %H:%M} is already in the past")
+    _prune_finished()
+    kw.save_state(args.session, {"until": deadline.timestamp(), "idle_min": idle_min})
+    left = _span(deadline.timestamp() - time.time())
+    if previous:
+        before = datetime.fromtimestamp(previous["until"])
+        kw.log(args.session, f"deadline moved from {before:%Y-%m-%d %H:%M} to {deadline:%Y-%m-%d %H:%M}, "
+                             f"wake after {idle_min:g} min idle")
+        print(f"Keep-warm deadline moved from {_when(before)} to {_when(deadline)} ({left} from now). "
+              f"Wakes the session after {idle_min:g} min idle.")
+    else:
+        kw.log(args.session, f"on until {deadline:%Y-%m-%d %H:%M}, wake after {idle_min:g} min idle")
+        print(f"Keep-warm ON until {_when(deadline)} ({left} from now). "
+              f"Wakes the session after {idle_min:g} min idle.")
+    _print_cache_facts(args.session)
+
+
+def turn_off(args):
+    was_on = kw.load_state(args.session) is not None
+    kw.clear_state(args.session)
+    if was_on:
+        kw.log(args.session, "turned off")
+    print("Keep-warm OFF." if was_on else "Keep-warm was already off.")
+
+
+def status(args):
+    state = kw.load_state(args.session)
+    if state:
+        until = datetime.fromtimestamp(state["until"])
+        print(f"Keep-warm ON until {_when(until)} ({_span(state['until'] - time.time())} left). "
+              f"Wakes the session after {state['idle_min']:g} min idle.")
+    else:
+        print("Keep-warm OFF.")
+    _print_cache_facts(args.session)
+    hook_pid = _waiting_hook(args.session)
+    print(f"Keep-warm hook waiting now: yes (pid {hook_pid})." if hook_pid else
+          "Keep-warm hook waiting now: no (when keep-warm is on, one starts at the end of every turn).")
+    _print_sleep_guard(hook_pid)
+    lines = kw.log_lines(args.session)
+    wakeups = sum(" ping:" in line for line in lines)
+    print(f"Wake-ups in this session: {wakeups}.")
+    for line in lines[-5:]:
+        print(f"  {line}")
+
+
+def _print_cache_facts(sid):
+    last_turn, ttl, context = kw.last_main_turn(kw.find_transcript(sid))
+    if last_turn is None:
+        print("No model reply found in the session transcript yet.")
+        return
+    print(f"Last model reply {_span(time.time() - last_turn)} ago; cache TTL {ttl or 'unknown'}; "
+          f"context ≈ {(context or 0) // 1000}k tokens.")
+    if ttl == "5m":
+        print("The cache is 5-minute now (API key or over the plan limit): only --idle-min 4.5 can hold it; "
+              "with a larger threshold the hook skips silently.")
+
+
+def _waiting_hook(sid):
+    """Pid of the keep-warm hook waiting for the session now (its stamp is "<pid>-<time>"), or None."""
+    pid = (kw.read_stamp(sid) or "").split("-")[0]
+    return int(pid) if pid.isdecimal() and kw.pid_alive(int(pid)) else None
+
+
+def _print_sleep_guard(hook_pid):
+    if not shutil.which("caffeinate"):
+        print("Sleep is not managed on this system (no caffeinate): a sleeping machine lets the cache go cold.")
+        return
+    processes = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout.splitlines()
+    held = hook_pid and any(line.endswith(f"caffeinate -i -w {hook_pid}") for line in processes)
+    print(f"Mac kept from idle sleep now: {'yes' if held else 'no'}.")
+
+
+def _prune_finished():
+    now = time.time()
+    for path in kw.STATE_DIR.glob("*.json"):
+        if not kw.valid_session_id(path.stem):
+            continue
+        state = kw.load_state(path.stem)
+        if state and state.get("until", 0) < now:
+            kw.clear_state(path.stem)
+    for path in kw.STATE_DIR.glob("*.log"):
+        if kw.valid_session_id(path.stem) and now - path.stat().st_mtime > 7 * 86400:
+            path.unlink(missing_ok=True)
+
+
+def _span(seconds):
+    minutes = round(max(0, seconds) / 60)
+    return f"{minutes // 60}h {minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
+
+
+def _when(moment):
+    days = (moment.date() - datetime.now().date()).days
+    day = {0: "today", 1: "tomorrow"}.get(days, f"{moment:%a %b} {moment.day}")
+    return f"{day}, {moment:%H:%M}"
+
+
+if __name__ == "__main__":
+    sys.exit(main())

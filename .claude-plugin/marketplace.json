@@ -1,0 +1,15 @@
+{
+  "name": "keep-cache-warm",
+  "description": "Marketplace for the keep-cache-warm plugin",
+  "owner": {
+    "name": "kelegorm",
+    "url": "https://github.com/kelegorm"
+  },
+  "plugins": [
+    {
+      "name": "keep-cache-warm",
+      "source": "./",
+      "description": "Keeps the prompt cache of a waiting Claude Code session warm until a deadline you set"
+    }
+  ]
+}

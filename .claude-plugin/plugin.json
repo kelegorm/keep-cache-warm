@@ -1,0 +1,13 @@
+{
+  "name": "keep-cache-warm",
+  "version": "1.0.0",
+  "description": "Keeps the prompt cache of a waiting Claude Code session warm: a Stop hook briefly wakes the idle session before the one-hour cache expires, until a deadline you set.",
+  "author": {
+    "name": "kelegorm",
+    "url": "https://github.com/kelegorm"
+  },
+  "homepage": "https://github.com/kelegorm/keep-cache-warm",
+  "repository": "https://github.com/kelegorm/keep-cache-warm",
+  "license": "MIT",
+  "keywords": ["prompt-cache", "cache", "hooks", "idle", "cost"]
+}
