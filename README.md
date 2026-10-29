@@ -44,8 +44,9 @@ Keep-warm is per session: turning it on in one session does not affect the other
 
 - A `Stop` hook runs in the background after every turn of the main agent (`asyncRewake`). If keep-warm is off for
   the session, it exits at once.
-- If it is on, the hook waits until the session has been idle for `idle-min` minutes and exits with code 2. Claude
-  Code then wakes the model with the hook's message; the model ends that turn with a minimal reply.
+- If it is on, the hook waits until `idle-min` minutes have passed since the session's last request to the model
+  (the cache's hour runs from that request, not from the end of the answer) and exits with code 2. Claude Code
+  then wakes the model with the hook's message; the model ends that turn with a minimal reply.
 - A newer turn supersedes a waiting hook, so only one hook waits per session.
 - State lives in `~/.claude/keep-warm/<session id>.json`, a log of turn-ons and wake-ups in `<session id>.log`.
 

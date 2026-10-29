@@ -8,8 +8,8 @@ description: Keeps the prompt cache of the current Claude Code session warm whil
 The main session's prompt cache lives 1 hour after the last request (on a subscription; 5 minutes on an API key).
 Once it goes cold, the next turn writes the whole context again — about 20 times the cost of reading it from cache.
 Keep-warm stops that: a Stop hook of this plugin (`scripts/keep_warm_hook.py`, registered with `asyncRewake`)
-waits in the background after every turn; once the session has been idle for `idle-min` minutes, it wakes the
-session. The wake-up is one short model turn that reads the whole context from cache, and the one-hour countdown
+waits in the background after every turn; once `idle-min` minutes have passed since the session's last request
+to the model (not since the turn ended), it wakes the session. The wake-up is one short model turn that reads the whole context from cache, and the one-hour countdown
 starts over. The hook runs in every session but does nothing until keep-warm is turned on there.
 
 ## Turn on, turn off, check

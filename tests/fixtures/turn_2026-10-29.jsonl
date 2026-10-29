@@ -1,0 +1,5 @@
+{"type": "user", "timestamp": "2026-10-29T13:29:37.737Z", "isSidechain": false, "message": {"role": "user"}}
+{"type": "api-request", "timestamp": "2026-10-29T13:29:37.776Z", "querySource": "repl_main_thread"}
+{"type": "assistant", "timestamp": "2026-10-29T13:33:23.239Z", "isSidechain": false, "message": {"role": "assistant", "usage": {"input_tokens": 2, "cache_read_input_tokens": 454253, "cache_creation_input_tokens": 15215, "cache_creation": {"ephemeral_1h_input_tokens": 15215, "ephemeral_5m_input_tokens": 0}}}}
+{"type": "assistant", "timestamp": "2026-10-29T13:33:39.998Z", "isSidechain": false, "message": {"role": "assistant", "usage": {"input_tokens": 2, "cache_read_input_tokens": 454253, "cache_creation_input_tokens": 15215, "cache_creation": {"ephemeral_1h_input_tokens": 15215, "ephemeral_5m_input_tokens": 0}}}}
+{"type": "system", "timestamp": "2026-10-29T13:33:40.174Z", "isSidechain": false}

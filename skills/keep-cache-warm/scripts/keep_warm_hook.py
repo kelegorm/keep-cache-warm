@@ -2,8 +2,9 @@
 """Stop hook (async, asyncRewake): wake the idle main agent before its prompt cache expires.
 
 Claude Code runs this in the background after every main-agent turn. Unless keep-warm is
-on for the session, it exits at once. Otherwise it waits until the session has been idle
-for `idle_min` minutes and exits with code 2: Claude Code then wakes the model, that tiny
+on for the session, it exits at once. Otherwise it waits until `idle_min` minutes have passed
+since the session's last request to the model (not since the turn ended: a long final answer
+eats into the cache TTL) and exits with code 2: Claude Code then wakes the model, that tiny
 turn re-reads the cached context and the cache TTL starts over. The turn ends, this hook
 starts again, and so on until the deadline. A hook superseded by a newer turn exits quietly.
 While it waits on macOS, it keeps the Mac from idle sleep: asleep, the wake-up comes too late.
@@ -47,12 +48,12 @@ def main():
             return 0
         if now - started > MAX_LIFETIME_SEC:
             return 0  # a long turn is running; the hook after it takes over
-        last_turn, ttl, _ = kw.last_main_turn(transcript)
+        _, ttl, _ = kw.last_main_turn(transcript)
         ttl_min = {"1h": 60, "5m": 5}.get(ttl)
         if ttl_min and state["idle_min"] >= ttl_min:
             kw.log(sid, f"cache TTL is {ttl} but wake is set after {state['idle_min']:g} min idle: too late, skipping")
             return 0
-        idle_sec = now - max(last_turn or started, started)
+        idle_sec = now - (kw.last_main_request(transcript) or started)  # cache TTL runs from the request
         idle_limit = state["idle_min"] * 60
         if idle_sec >= idle_limit:
             kw.log(sid, f"ping: idle {idle_sec / 60:.0f} min")
