@@ -39,8 +39,11 @@ def save_state(sid, state):
 
 
 def clear_state(sid):
-    for suffix in (".json", ".stamp"):
-        _path(sid, suffix).unlink(missing_ok=True)
+    _path(sid, ".json").unlink(missing_ok=True)
+
+
+def clear_stamp(sid):
+    _path(sid, ".stamp").unlink(missing_ok=True)
 
 
 def write_stamp(sid, stamp):

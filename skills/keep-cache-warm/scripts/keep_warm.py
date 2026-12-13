@@ -85,8 +85,9 @@ def status(args):
         print("Keep-warm OFF.")
     _print_cache_facts(args.session)
     hook_pid = _waiting_hook(args.session)
-    print(f"Keep-warm hook waiting now: yes (pid {hook_pid})." if hook_pid else
-          "Keep-warm hook waiting now: no (when keep-warm is on, one starts at the end of every turn).")
+    print(f"Keep-warm hook waiting now: yes (pid {hook_pid}; while keep-warm is off, it waits for a turn-on "
+          f"as long as the cache may be alive)." if hook_pid else
+          "Keep-warm hook waiting now: no (one starts at the end of every turn).")
     _print_sleep_guard(hook_pid)
     lines = kw.log_lines(args.session)
     wakeups = sum(" ping:" in line for line in lines)
@@ -130,6 +131,9 @@ def _prune_finished():
         state = kw.load_state(path.stem)
         if state and state.get("until", 0) < now:
             kw.clear_state(path.stem)
+    for path in kw.STATE_DIR.glob("*.stamp"):
+        if kw.valid_session_id(path.stem) and not _waiting_hook(path.stem):
+            kw.clear_stamp(path.stem)  # left by a hook that has exited
     for path in kw.STATE_DIR.glob("*.log"):
         if kw.valid_session_id(path.stem) and now - path.stat().st_mtime > 7 * 86400:
             path.unlink(missing_ok=True)

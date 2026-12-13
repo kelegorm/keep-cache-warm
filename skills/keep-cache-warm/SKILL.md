@@ -10,7 +10,9 @@ Once it goes cold, the next turn writes the whole context again — about 20 tim
 Keep-warm stops that: a Stop hook of this plugin (`scripts/keep_warm_hook.py`, registered with `asyncRewake`)
 waits in the background after every turn; once `idle-min` minutes have passed since the session's last request
 to the model (not since the turn ended), it wakes the session. The wake-up is one short model turn that reads the whole context from cache, and the one-hour countdown
-starts over. The hook runs in every session but does nothing until keep-warm is turned on there.
+starts over. The hook runs in every session; while keep-warm is off there, it only waits for a turn-on as long as
+the cache may still be alive, so keep-warm turned on later still wakes the session counting from the last request
+(at once, if `idle-min` has already passed). Turned on once the cache is cold, it starts from the next turn.
 
 ## Turn on, turn off, check
 
