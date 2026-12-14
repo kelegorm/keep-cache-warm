@@ -6,7 +6,8 @@ description: Keeps the prompt cache of the current Claude Code session warm whil
 # Keep the session cache warm
 
 The main session's prompt cache lives 1 hour after the last request (on a subscription; 5 minutes on an API key).
-Once it goes cold, the next turn writes the whole context again — about 20 times the cost of reading it from cache.
+Once it goes cold, the next turn writes the whole context again — 20 to 80 times the cost of reading it from cache,
+depending on the model.
 Keep-warm stops that: a Stop hook of this plugin (`scripts/keep_warm_hook.py`, registered with `asyncRewake`)
 waits in the background after every turn; once `idle-min` minutes have passed since the session's last request
 to the model (not since the turn ended), it wakes the session. The wake-up is one short model turn that reads the whole context from cache, and the one-hour countdown
@@ -56,9 +57,11 @@ no thinking out loud. Everything else (waiting for results, reporting) goes on a
 
 ## What it costs and when it is useless
 
-- One wake-up ≈ reading the whole context from cache (0.1× the input price), against writing it again once cold
-  (2× for the one-hour cache) — a wake-up is ~20 times cheaper than one cold restart. The default 12 hours is up
-  to 14 wake-ups, still cheaper than one cold restart; waiting ~20+ hours with wake-ups costs more.
+- One wake-up ≈ reading the whole context from cache, against writing it again once cold (2× the input price for
+  the one-hour cache). The cache-read price differs by model — 0.1× the input price on most, less on some (see the
+  pricing page) — so one cold restart pays for about 20 to 80 wake-ups: from about 16 hours of keep-warm to more
+  than two days. The default 12 hours costs less than one cold restart on every model. On a machine
+  with continuity, `continuity session warm-payback` counts the payback for this session from its context and model.
 - With a 5-minute cache (API key, or over the subscription limit) the 50-minute threshold is useless, and the hook
   skips such sessions by itself. Only `--idle-min 4.5` can hold a 5-minute cache: about 13 wake-ups an hour,
   which already costs more than one cold restart (a 5-minute cache write is 1.25× the input price).
