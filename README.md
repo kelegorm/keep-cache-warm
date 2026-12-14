@@ -4,8 +4,8 @@ A Claude Code plugin that keeps the prompt cache of a waiting session warm.
 
 Claude Code caches the conversation of a session for one hour after the last request (on a subscription plan).
 When a session waits longer than that — for a Workflow, a background agent, a long build, or just for you to come
-back — the cache expires, and the next turn writes the whole context again at 20 to 80 times the cost of reading
-it from cache, depending on the model. On a large context that is hundreds of thousands of tokens at once.
+back — the cache expires, and the next turn writes the whole context again at many times the cost of reading
+it from cache. On a large context that is hundreds of thousands of tokens at once.
 
 This plugin wakes the idle session shortly before the cache expires. The wake-up is one tiny turn that reads the
 context from cache, so the one-hour countdown starts over. It goes on until a deadline you set, then turns itself
@@ -53,10 +53,9 @@ Keep-warm is per session: turning it on in one session does not affect the other
 
 ## Cost
 
-One wake-up costs about one read of the context from cache. Letting the cache go cold costs one write of the whole
-context (2× the input price for the one-hour cache). A read from cache costs 0.1× the input price on most models and
-less on some (see Anthropic's pricing page), so one cold restart pays for about 20 to 80 wake-ups — from about 16
-hours of keep-warm to more than two days. The default 12 hours costs less than one cold restart on every model.
+One wake-up costs about one read of the context from cache; letting the cache go cold costs one write of the whole
+context, many times more. How long keep-warm pays off depends on the context and on the model's cache prices; with
+continuity installed, `continuity session warm-payback` counts it for a session.
 
 ## Limits
 
