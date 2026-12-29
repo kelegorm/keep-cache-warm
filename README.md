@@ -49,7 +49,8 @@ Keep-warm is per session: turning it on in one session does not affect the other
   keep-warm is turned on later than that), the warmer runs
   `claude -p --resume <session> --fork-session --no-session-persistence` from the session's launch folder, with the
   session's own model and effort and with hooks off. The fork reads the cached context, answers with a dot and
-  leaves no transcript and no history line. A real turn of the session moves the next warm-up on by itself.
+  leaves no transcript and no history line; whatever a Claude Code version might still write under the fork's own
+  session id (from its JSON output) is removed after it. A real turn of the session moves the next warm-up on by itself.
 - A cache that went cold anyway (the Mac slept) is not revived: the warmer waits for the session's next request.
 - The warmer stops at the deadline, on `off`, and when no Claude Code process runs the session any more. A `Stop`
   hook, quick and silent, starts a warmer again when keep-warm is on and none runs: after a crash, or in a session

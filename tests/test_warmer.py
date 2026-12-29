@@ -6,12 +6,15 @@ of the session, turn-off) happen between its checks. Forks go through the real f
 The session's last request went out at 13:29:37.776Z, so its one-hour cache is cold from 14:29:37.776Z.
 """
 
+import json
+import os
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from session_home import REQUEST_SENT, SESSION, SessionHome, kw
+from session_home import FIXTURES, REQUEST_SENT, SESSION, TRACES, SessionHome, kw
 
 import keep_warm_fork as fork
 import keep_warm_warmer as warmer
@@ -44,17 +47,30 @@ class FakeClock:
             act()
 
 
-class WarmerTest(unittest.TestCase):
+class WarmerCase(unittest.TestCase):
+    shift = 0.0
+
     def setUp(self):
-        self.home = SessionHome(self)
+        self.home = SessionHome(self, shift=self.shift)
         self.home.patch(self)
+        self.fork_id = json.loads((FIXTURES / "fork_result.json").read_text())["session_id"]
+        self.neighbour = self.home.config / "todos" / f"{SESSION}-agent-{SESSION}.json"
+        self.neighbour.parent.mkdir()
+        self.neighbour.write_text("the session's own")
+
+    def assert_no_traces(self):
+        self.assertEqual([name for name in TRACES if (self.home.config / name.format(id=self.fork_id)).exists()], [])
+        for name in ("projects/-project/{id}", "session-env/{id}", "file-history/{id}"):
+            self.assertFalse((self.home.config / name.format(id=self.fork_id)).exists(), name)
+        self.assertTrue(self.neighbour.exists())
+        self.assertTrue(self.home.transcript.exists())
 
     def run_warmer(self, start, stop, actions=()):
         """Turn keep-warm on, run the warmer from `start` and turn keep-warm off at `stop`."""
         clock = FakeClock(start)
         clock.actions += [*actions, (stop, lambda: kw.clear_state(SESSION))]
         self.enterContext(mock.patch.object(warmer, "time", clock))
-        kw.save_state(SESSION, {"until": REQUEST_SENT + 10 * 3600, "idle_min": kw.DEFAULT_IDLE_MIN})
+        kw.save_state(SESSION, {"until": start + 10 * 3600, "idle_min": kw.DEFAULT_IDLE_MIN})
         self.assertTrue(warmer.acquire_lock(SESSION))
         warmer.run(SESSION)
         return clock
@@ -63,6 +79,8 @@ class WarmerTest(unittest.TestCase):
         return [datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S").timestamp()
                 for line in kw.log_lines(SESSION) if " warm: " in line]
 
+
+class WarmerTest(WarmerCase):
     def test_turned_on_at_minute_49_forks_a_minute_later_with_the_sessions_model(self):
         self.run_warmer(REQUEST_SENT + 49 * MIN, stop=REQUEST_SENT + 53 * MIN)
         [warm_at] = self.warm_times()
@@ -79,6 +97,7 @@ class WarmerTest(unittest.TestCase):
         for name in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CLAUDECODE"):
             self.assertNotIn(name, call["env"])
         self.assertEqual(call["env"]["CLAUDE_CONFIG_DIR"], str(self.home.config))
+        self.assert_no_traces()
 
     def test_a_real_turn_after_a_warm_moves_the_next_warm(self):
         turn = REQUEST_SENT + 55 * MIN
@@ -113,6 +132,24 @@ class WarmerTest(unittest.TestCase):
         failures = [line for line in lines if " warm failed: " in line]
         self.assertEqual(len(failures), 3, lines)
         self.assertTrue(failures[0].endswith(" warm failed: claude exited with 1: API Error: 529 overloaded"))
+        self.assert_no_traces()
+
+
+class ClocksGoBackTest(WarmerCase):
+    """New York, 1 Nov 2026: 01:00-02:00 local happens twice, and the log's local time reads as the first pass."""
+
+    shift = datetime.fromisoformat("2026-11-01T05:20:00+00:00").timestamp() - REQUEST_SENT
+
+    def setUp(self):
+        self.addCleanup(time.tzset)  # cleanups run last-in first-out: this one after the TZ patch is undone
+        self.enterContext(mock.patch.dict(os.environ, {"TZ": "America/New_York"}))
+        time.tzset()
+        super().setUp()
+
+    def test_a_warm_in_the_repeated_hour_still_anchors_the_next_one(self):
+        sent = REQUEST_SENT + self.shift
+        self.run_warmer(sent + 49 * MIN, stop=sent + 103 * MIN)
+        self.assertEqual(len(self.home.calls()), 2, kw.log_lines(SESSION))  # 06:10 UTC, then 07:00 UTC
 
 
 if __name__ == "__main__":

@@ -3,7 +3,8 @@
 The transcript is the real turn of tests/fixtures/turn_2026-10-29.jsonl (request sent 13:29:37.776Z),
 its "api-request" row replaced by the trimmed real row of Claude Code 2.1.358 (model and effort), and the
 launch folder put into its first row. The process registry lists the test's own pid as the session's.
-The fake `claude` records its argv, cwd and env and prints the trimmed real result of a fork.
+The fake `claude` records its argv, cwd and env, leaves the files of TRACES named by the fork's id, and prints
+the trimmed real result of a fork (its ids invented).
 """
 
 import json
@@ -30,11 +31,21 @@ from pathlib import Path
 here = Path(__file__).resolve().parent
 with open(here / "calls.jsonl", "a") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "env": dict(os.environ)}}) + "\\n")
+result = json.loads(Path({result!r}).read_text())
+fork, config = result["session_id"], Path(os.environ["CLAUDE_CONFIG_DIR"])
+for name in {traces}:
+    path = config / name.format(id=fork)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("left by the fork")
 if (here / "fail").exists():
     print("API Error: 529 overloaded", file=sys.stderr)
+    print(json.dumps({{**result, "is_error": True, "result": "API Error: 529 overloaded"}}))
     sys.exit(1)
-sys.stdout.write(Path({result!r}).read_text())
+print(json.dumps(result))
 """
+# What a Claude Code version might still write for a fork despite --no-session-persistence.
+TRACES = ("projects/-project/{id}.jsonl", "projects/-project/{id}/subagents/agent-1.jsonl",
+          "session-env/{id}/hook-1.sh", "file-history/{id}/edit-1", "todos/{id}-agent-{id}.json")
 
 
 def iso(epoch):
@@ -51,7 +62,8 @@ class SessionHome:
         (self.config / "sessions" / f"{os.getpid()}.json").write_text(
             json.dumps({"pid": os.getpid(), "sessionId": SESSION, "kind": "interactive"}))
         claude = self.bin / "claude"
-        claude.write_text(FAKE_CLAUDE.format(python=sys.executable, result=str(FIXTURES / "fork_result.json")))
+        claude.write_text(FAKE_CLAUDE.format(python=sys.executable, result=str(FIXTURES / "fork_result.json"),
+                                       traces=repr(TRACES)))
         claude.chmod(0o755)
         self.transcript = self.config / "projects" / "-project" / f"{SESSION}.jsonl"
         self.transcript.parent.mkdir(parents=True)
@@ -85,6 +97,7 @@ class SessionHome:
         """Point the plugin's code in this process at the temporary folder, as a session's Bash tool would run it."""
         test.enterContext(mock.patch.dict(os.environ, {**self.env(), "CLAUDE_CODE_SESSION_ID": SESSION,
                                                        "CLAUDE_PID": str(os.getpid()), "CLAUDECODE": "1"}))
+        test.enterContext(mock.patch.object(kw, "CLAUDE_DIR", self.config))
         for name, sub in (("STATE_DIR", "keep-warm"), ("PROJECTS_DIR", "projects"), ("SESSIONS_DIR", "sessions")):
             test.enterContext(mock.patch.object(kw, name, self.config / sub))
 

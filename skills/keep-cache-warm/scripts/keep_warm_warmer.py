@@ -48,6 +48,7 @@ def run(sid):
     stamp = f"{os.getpid()}-warmer-{started}"
     retry_at = 0
     cold_logged = None
+    own_warm = None  # exact epoch of this warmer's last fork: the log's local time is ambiguous when clocks go back
     while True:
         if lock_holder(sid) != os.getpid():
             return  # a racing start replaced the lock; the newer warmer goes on
@@ -70,7 +71,7 @@ def run(sid):
         if ttl == "5m" and state["idle_min"] >= 5:
             kw.log(sid, f"cache TTL is {ttl} but wake is set after {state['idle_min']:g} min idle: too late, skipping")
             return
-        stamps = [t for t in (kw.last_main_request(transcript), kw.last_warm(sid)) if t is not None]
+        stamps = [t for t in (kw.last_main_request(transcript), kw.last_warm(sid), own_warm) if t is not None]
         anchor = max(stamps) if stamps else started
         idle, limit = now - anchor, state["idle_min"] * 60
         if idle >= (300 if ttl == "5m" else 3600):
@@ -94,6 +95,7 @@ def run(sid):
             continue
         # Stamped with the fork's start: its request goes out seconds later, so this is the safe anchor.
         kw.log(sid, f"warm: idle {idle / 60:.0f} min, read {read}, wrote {wrote}", at=now)
+        own_warm = now
 
 
 def session_running(sid):

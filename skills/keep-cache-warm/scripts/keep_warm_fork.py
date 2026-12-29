@@ -2,7 +2,8 @@
 
 `claude -p --resume <sid> --fork-session --no-session-persistence` sends the session's whole context with
 one tiny question: the request reads the cached prefix, which restarts the cache's lifetime, and the fork
-leaves no transcript, no history line and no turn in the session itself.
+leaves no transcript, no history line and no turn in the session itself. What a Claude Code version might
+still write under the fork's own id is removed after each fork.
 """
 
 import json
@@ -47,19 +48,41 @@ def warm(sid, transcript):
         out, err = process.communicate(timeout=TIME_LIMIT_SEC)
     except subprocess.TimeoutExpired:
         process.kill()
-        process.communicate()
+        out, _ = process.communicate()
+        remove_traces(_parse(out), sid)
         raise ForkFailed(f"no answer in {TIME_LIMIT_SEC} s, the fork was killed") from None
+    result = _parse(out)
+    remove_traces(result, sid)
     if process.returncode != 0:
         raise ForkFailed(f"claude exited with {process.returncode}: {_first_line(err or out)}")
-    try:
-        result = json.loads(out)
-    except ValueError:
-        raise ForkFailed(f"unreadable claude output: {_first_line(out)}") from None
-    if not isinstance(result, dict) or result.get("is_error") is not False:
-        text = result.get("result") if isinstance(result, dict) else out
-        raise ForkFailed(f"claude reported an error: {_first_line(str(text))}")
+    if result is None:
+        raise ForkFailed(f"unreadable claude output: {_first_line(out)}")
+    if result.get("is_error") is not False:
+        raise ForkFailed(f"claude reported an error: {_first_line(str(result.get('result')))}")
     usage = result.get("usage") or {}
     return usage.get("cache_read_input_tokens") or 0, usage.get("cache_creation_input_tokens") or 0
+
+
+def remove_traces(result, sid):
+    """Remove whatever a Claude Code version may still write for the fork despite --no-session-persistence.
+
+    Only paths named by the fork's own id; never the forked session's, should a version report that one.
+    """
+    fork_id = result.get("session_id") if result else None
+    if not kw.valid_session_id(fork_id) or fork_id == sid:
+        return
+    projects = kw.CLAUDE_DIR / "projects"
+    paths = [*projects.glob(f"*/{fork_id}.jsonl"), *projects.glob(f"*/{fork_id}"),
+             kw.CLAUDE_DIR / "session-env" / fork_id, kw.CLAUDE_DIR / "file-history" / fork_id,
+             *(kw.CLAUDE_DIR / "todos").glob(f"{fork_id}*")]
+    for path in paths:
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass  # a leftover is not worth failing a warm-up that already happened
 
 
 def find_claude():
@@ -68,6 +91,15 @@ def find_claude():
         return found
     fallback = Path.home() / ".local" / "bin" / "claude"  # the native installer's place, often not on a service's PATH
     return str(fallback) if os.access(fallback, os.X_OK) else None
+
+
+def _parse(out):
+    """The fork's JSON result as a dict, or None."""
+    try:
+        result = json.loads(out or "")
+    except ValueError:
+        return None
+    return result if isinstance(result, dict) else None
 
 
 def _first_line(text):
