@@ -1,0 +1,93 @@
+"""A temporary Claude config folder with one running session, and a fake `claude` first on PATH.
+
+The transcript is the real turn of tests/fixtures/turn_2026-10-29.jsonl (request sent 13:29:37.776Z),
+its "api-request" row replaced by the trimmed real row of Claude Code 2.1.358 (model and effort), and the
+launch folder put into its first row. The process registry lists the test's own pid as the session's.
+The fake `claude` records its argv, cwd and env and prints the trimmed real result of a fork.
+"""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+
+TESTS = Path(__file__).resolve().parent
+SCRIPTS = TESTS.parent / "skills" / "keep-cache-warm" / "scripts"
+FIXTURES = TESTS / "fixtures"
+sys.path.insert(0, str(SCRIPTS))
+import keep_warm_state as kw  # noqa: E402
+
+SESSION = "3e4cdb48-5997-41ba-b119-308baacfa71c"
+REQUEST_SENT = datetime.fromisoformat("2026-10-29T13:29:37.776+00:00").timestamp()
+
+FAKE_CLAUDE = """#!{python}
+import json, os, sys
+from pathlib import Path
+here = Path(__file__).resolve().parent
+with open(here / "calls.jsonl", "a") as f:
+    f.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "env": dict(os.environ)}}) + "\\n")
+if (here / "fail").exists():
+    print("API Error: 529 overloaded", file=sys.stderr)
+    sys.exit(1)
+sys.stdout.write(Path({result!r}).read_text())
+"""
+
+
+def iso(epoch):
+    return datetime.fromtimestamp(epoch).astimezone().isoformat()
+
+
+class SessionHome:
+    def __init__(self, test, shift=0.0):
+        self.root = Path(tempfile.mkdtemp())
+        test.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.config, self.launch, self.bin = self.root / "claude", self.root / "project", self.root / "bin"
+        for folder in (self.launch, self.bin, self.config / "sessions"):
+            folder.mkdir(parents=True)
+        (self.config / "sessions" / f"{os.getpid()}.json").write_text(
+            json.dumps({"pid": os.getpid(), "sessionId": SESSION, "kind": "interactive"}))
+        claude = self.bin / "claude"
+        claude.write_text(FAKE_CLAUDE.format(python=sys.executable, result=str(FIXTURES / "fork_result.json")))
+        claude.chmod(0o755)
+        self.transcript = self.config / "projects" / "-project" / f"{SESSION}.jsonl"
+        self.transcript.parent.mkdir(parents=True)
+        self.transcript.write_text("".join(json.dumps(row) + "\n" for row in self._rows(shift)))
+
+    def _rows(self, shift):
+        request = json.loads((FIXTURES / "api_request_row.json").read_text())
+        rows = []
+        for row in (json.loads(line) for line in (FIXTURES / "turn_2026-10-29.jsonl").read_text().splitlines()):
+            if row["type"] == "api-request":
+                row = {**request, "timestamp": row["timestamp"]}
+            moved = kw._epoch(row["timestamp"]) + shift
+            rows.append({**row, "timestamp": iso(moved), "cwd": str(self.launch / "sub") if rows else str(self.launch)})
+        return rows
+
+    def append_turn(self, epoch):
+        """A real turn of the session: the prompt, the main-thread request, the answer."""
+        request = json.loads((FIXTURES / "api_request_row.json").read_text())
+        rows = [{"type": "user", "timestamp": iso(epoch), "message": {"role": "user"}},
+                {**request, "timestamp": iso(epoch + 0.05)},
+                {"type": "assistant", "timestamp": iso(epoch + 9), "message": {"role": "assistant", "usage": {
+                    "cache_creation": {"ephemeral_1h_input_tokens": 900, "ephemeral_5m_input_tokens": 0}}}}]
+        with self.transcript.open("a") as f:
+            f.write("".join(json.dumps(row) + "\n" for row in rows))
+
+    def env(self):
+        return {**os.environ, "CLAUDE_CONFIG_DIR": str(self.config),
+                "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}"}
+
+    def patch(self, test):
+        """Point the plugin's code in this process at the temporary folder, as a session's Bash tool would run it."""
+        test.enterContext(mock.patch.dict(os.environ, {**self.env(), "CLAUDE_CODE_SESSION_ID": SESSION,
+                                                       "CLAUDE_PID": str(os.getpid()), "CLAUDECODE": "1"}))
+        for name, sub in (("STATE_DIR", "keep-warm"), ("PROJECTS_DIR", "projects"), ("SESSIONS_DIR", "sessions")):
+            test.enterContext(mock.patch.object(kw, name, self.config / sub))
+
+    def calls(self):
+        path = self.bin / "calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []

@@ -1,7 +1,7 @@
 {
   "name": "keep-cache-warm",
-  "version": "1.0.3",
-  "description": "Keeps the prompt cache of a waiting Claude Code session warm: a Stop hook briefly wakes the idle session before the one-hour cache expires, until a deadline you set.",
+  "version": "1.1.0",
+  "description": "Keeps the prompt cache of a waiting Claude Code session warm until a deadline you set: before the one-hour cache expires, a background headless fork of the session reads the cache, and the session itself gets no wake-up turns.",
   "author": {
     "name": "kelegorm",
     "url": "https://github.com/kelegorm"

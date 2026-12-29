@@ -10,9 +10,11 @@ from pathlib import Path
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 STATE_DIR = CLAUDE_DIR / "keep-warm"  # this plugin's own folder: only its files live here
 PROJECTS_DIR = CLAUDE_DIR / "projects"
+SESSIONS_DIR = CLAUDE_DIR / "sessions"  # Claude Code's registry of its running processes
 DEFAULT_IDLE_MIN = 50
 DEFAULT_FOR = "12h"
 TAIL_BYTES = 4 * 1024 * 1024
+WARM_MARK = " warm: "
 
 
 def valid_session_id(sid):
@@ -72,10 +74,12 @@ def pid_alive(pid):
     return True
 
 
-def log(sid, message):
+def log(sid, message, at=None):
+    """Append a line stamped with local time: now, or the epoch seconds `at`."""
+    moment = datetime.now() if at is None else datetime.fromtimestamp(at)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with _path(sid, ".log").open("a") as f:
-        f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {message}\n")
+        f.write(f"{moment:%Y-%m-%d %H:%M:%S} {message}\n")
 
 
 def log_lines(sid):
@@ -83,6 +87,20 @@ def log_lines(sid):
         return _path(sid, ".log").read_text().splitlines()
     except OSError:
         return []
+
+
+def last_warm(sid):
+    """Epoch seconds of the latest successful warm-up in the session's log, or None."""
+    latest = None
+    for line in log_lines(sid):
+        if WARM_MARK not in line:
+            continue
+        try:
+            moment = datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+        except ValueError:
+            continue
+        latest = moment if latest is None else max(latest, moment)
+    return latest
 
 
 def find_transcript(sid):
@@ -171,6 +189,34 @@ def last_main_request(transcript):
             break
     found = [stamp for stamp in (request, answered) if stamp is not None]
     return max(found) if found else None
+
+
+def last_main_params(transcript):
+    """(model, effort) of the main thread's latest request, from its "api-request" row; (None, None) without one.
+
+    A fork that asks with another model misses the session's cache and writes it all again.
+    """
+    for row in _tail_rows(transcript) or ():
+        if row.get("type") == "api-request" and row.get("querySource") == "repl_main_thread":
+            params = row.get("params") or {}
+            return params.get("model"), (params.get("output_config") or {}).get("effort")
+    return None, None
+
+
+def launch_folder(transcript):
+    """The folder the session was started in: `cwd` of the first row that has one (later rows follow a `cd`)."""
+    try:
+        with open(transcript, "rb") as f:
+            for raw in f:
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and isinstance(row.get("cwd"), str):
+                    return row["cwd"]
+    except (OSError, TypeError):
+        pass
+    return None
 
 
 def _epoch(stamp):

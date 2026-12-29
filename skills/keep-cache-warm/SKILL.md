@@ -1,18 +1,18 @@
 ---
 name: keep-cache-warm
-description: Keeps the prompt cache of the current Claude Code session warm while it waits — after ~50 idle minutes a hook briefly wakes the session, so the cache lives on until a set deadline. Use when you launch a Workflow, a background agent or a long command and will wait for its result, possibly over an hour; when the user asks, in any language, to keep the cache warm until some time or for some hours, or not to let it go cold; when a wake-up message starting with "keep-cache-warm:" arrives.
+description: Keeps the prompt cache of the current Claude Code session warm while it waits — after ~50 idle minutes a background fork of the session reads the cache, so it lives on until a set deadline, with no turns in the session. Use when you launch a Workflow, a background agent or a long command and will wait for its result, possibly over an hour; when the user asks, in any language, to keep the cache warm until some time or for some hours, or not to let it go cold.
 ---
 
 # Keep the session cache warm
 
 The main session's prompt cache lives 1 hour after the last request (on a subscription; 5 minutes on an API key).
 Once it goes cold, the next turn writes the whole context again, at many times the cost of reading it from cache.
-Keep-warm stops that: a Stop hook of this plugin (`scripts/keep_warm_hook.py`, registered with `asyncRewake`)
-waits in the background after every turn; once `idle-min` minutes have passed since the session's last request
-to the model (not since the turn ended), it wakes the session. The wake-up is one short model turn that reads the whole context from cache, and the one-hour countdown
-starts over. The hook runs in every session; while keep-warm is off there, it only waits for a turn-on as long as
-the cache may still be alive, so keep-warm turned on later still wakes the session counting from the last request
-(at once, if `idle-min` has already passed). Turned on once the cache is cold, it starts from the next turn.
+Keep-warm stops that: `on` starts a background warmer (`scripts/keep_warm_warmer.py`). Once `idle-min` minutes
+have passed since the session's last request to the model or its last warm-up, whichever is later, the warmer runs
+a headless fork of the session (`claude -p --resume … --fork-session --no-session-persistence`, the session's own
+model) that reads the whole context from cache, and the one-hour countdown starts over. The session gets no turn
+and sees nothing. Turned on when `idle-min` has already passed, it warms at once; turned on once the cache is cold,
+it starts from the next turn. A quick Stop hook restarts the warmer if it died or the session was resumed.
 
 ## Turn on, turn off, check
 
@@ -22,19 +22,19 @@ python3 "$K" on --until "2026-10-09 12:00"   # until an exact time (give the dat
 python3 "$K" on --until 12:00                # until the next 12:00
 python3 "$K" on --for 3h                     # for 3 hours
 python3 "$K" on                              # no deadline given: for 12 hours
-python3 "$K" on --for 3h --idle-min 45       # wake after 45 idle minutes (default 50)
+python3 "$K" on --for 3h --idle-min 45       # refresh after 45 idle minutes (default 50)
 python3 "$K" off
-python3 "$K" status                          # deadline, cache TTL, context size, whether the hook waits, wake-ups so far
+python3 "$K" status                          # deadline, cache TTL, context size, whether the warmer runs, warm-ups so far
 ```
 
 The script takes the session from `CLAUDE_CODE_SESSION_ID`: turning it on affects only the session it runs in.
 At the deadline keep-warm turns itself off.
 
 To move the deadline, earlier or later, run `on` again with the new one: it replaces the old deadline, and the
-waiting hook picks it up. The wake-up threshold stays as it was unless you pass `--idle-min`. To extend it by some
+warmer picks it up. The idle threshold stays as it was unless you pass `--idle-min`. To extend it by some
 time, such as two more hours, take the current deadline from `status` and pass the new one with `--until`.
 
-After `on`, tell the user until when keep-warm is on and after how many idle minutes it wakes the session —
+After `on`, tell the user until when keep-warm is on and after how many idle minutes it refreshes the cache —
 the script's output has both, and the previous deadline when you moved it; if it warns about something, such as
 a 5-minute cache, tell them that too. Say it in the user's language and in your own words.
 
@@ -48,24 +48,18 @@ a 5-minute cache, tell them that too. Say it in the user's language and in your 
 - The user asks to move the deadline — run `on` again with the new one; from then on it is the user's deadline.
 - The user asks to stop keeping the cache warm — turn it off.
 
-## When keep-warm wakes you
-
-A Stop hook message arrives that starts with `keep-cache-warm:`. It is not the user speaking and not an error:
-its only purpose is to refresh the cache. End the turn with the shortest reply you can — no tools, no summary,
-no thinking out loud. Everything else (waiting for results, reporting) goes on as if the wake-up never happened.
-
 ## What it costs and when it is useless
 
 - How long keep-warm pays off for this session: run `continuity session warm-payback` — with `--at TIME` or
   `--for DURATION` when you know how long the wait is — and take its answer. Do not count it yourself.
-- With a 5-minute cache (API key, or over the subscription limit) the 50-minute threshold is useless, and the hook
-  skips such sessions by itself. Only `--idle-min 4.5` can hold a 5-minute cache: about 13 wake-ups an hour,
+- With a 5-minute cache (API key, or over the subscription limit) the 50-minute threshold is useless, and
+  keep-warm skips such sessions by itself. Only `--idle-min 4.5` can hold a 5-minute cache: about 13 warm-ups an hour,
   which already costs more than one cold restart (a 5-minute cache write is 1.25× the input price).
 - Claude Code has its own idle compaction (context of 200k+, ~54 idle minutes, one-hour cache): while keep-warm
-  wakes the session at minute 50, it never fires and the context stays whole.
-- A sleeping computer cannot wake the session in time. On macOS, while keep-warm waits, the hook keeps the Mac
+  refreshes the cache at minute 50, it never fires and the context stays whole.
+- A sleeping computer cannot refresh the cache in time. On macOS, while the warmer runs, it keeps the Mac
   from idle sleep (`caffeinate -i`; the display can still sleep); `status` shows whether it holds it now. Closing
   the lid still puts the Mac to sleep, and the cache goes cold. On other systems sleep is not managed.
 
 Keep-warm files: `~/.claude/keep-warm/<session id>.json` (deadline and threshold) and `.log` (turn-ons and
-wake-ups); under `$CLAUDE_CONFIG_DIR` instead of `~/.claude` when that is set.
+warm-ups); under `$CLAUDE_CONFIG_DIR` instead of `~/.claude` when that is set.

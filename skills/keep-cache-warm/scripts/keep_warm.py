@@ -17,6 +17,9 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keep_warm_state as kw  # noqa: E402
+import keep_warm_warmer as warmer  # noqa: E402
+
+NO_WAKEUPS = "a background fork of the session refreshes the cache; the session gets no wake-up turns"
 
 
 def main():
@@ -25,7 +28,7 @@ def main():
     parser.add_argument("--until", help='until when: "12:00" (the next one) or "2026-10-09 12:00"')
     parser.add_argument("--for", dest="duration", help="for how long: 3h, 90m (default 12h)")
     parser.add_argument("--idle-min", type=float,
-                        help="wake the session after this many idle minutes "
+                        help="refresh the cache after this many idle minutes "
                              "(default 50, or the current one when keep-warm is already on)")
     parser.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     args = parser.parse_args()
@@ -59,17 +62,19 @@ def turn_on(args):
         kw.log(args.session, f"deadline moved from {before:%Y-%m-%d %H:%M} to {deadline:%Y-%m-%d %H:%M}, "
                              f"wake after {idle_min:g} min idle")
         print(f"Keep-warm deadline moved from {_when(before)} to {_when(deadline)} ({left} from now). "
-              f"Wakes the session after {idle_min:g} min idle.")
+              f"After {idle_min:g} min idle, {NO_WAKEUPS}.")
     else:
         kw.log(args.session, f"on until {deadline:%Y-%m-%d %H:%M}, wake after {idle_min:g} min idle")
         print(f"Keep-warm ON until {_when(deadline)} ({left} from now). "
-              f"Wakes the session after {idle_min:g} min idle.")
+              f"After {idle_min:g} min idle, {NO_WAKEUPS}.")
+    warmer.ensure_running(args.session)
     _print_cache_facts(args.session)
 
 
 def turn_off(args):
     was_on = kw.load_state(args.session) is not None
     kw.clear_state(args.session)
+    warmer.stop(args.session)
     if was_on:
         kw.log(args.session, "turned off")
     print("Keep-warm OFF." if was_on else "Keep-warm was already off.")
@@ -80,18 +85,20 @@ def status(args):
     if state:
         until = datetime.fromtimestamp(state["until"])
         print(f"Keep-warm ON until {_when(until)} ({_span(state['until'] - time.time())} left). "
-              f"Wakes the session after {state['idle_min']:g} min idle.")
+              f"After {state['idle_min']:g} min idle, {NO_WAKEUPS}.")
     else:
         print("Keep-warm OFF.")
     _print_cache_facts(args.session)
-    hook_pid = _waiting_hook(args.session)
-    print(f"Keep-warm hook waiting now: yes (pid {hook_pid}; while keep-warm is off, it waits for a turn-on "
-          f"as long as the cache may be alive)." if hook_pid else
-          "Keep-warm hook waiting now: no (one starts at the end of every turn).")
-    _print_sleep_guard(hook_pid)
+    warmer_pid = warmer.warmer_pid(args.session)
+    print(f"Warmer running now: yes (pid {warmer_pid})." if warmer_pid else
+          "Warmer running now: no (while keep-warm is on, `on` and the end of every turn start one).")
+    _print_sleep_guard(warmer_pid)
     lines = kw.log_lines(args.session)
-    wakeups = sum(" ping:" in line for line in lines)
-    print(f"Wake-ups in this session: {wakeups}.")
+    warmups = [line for line in lines if kw.WARM_MARK in line]
+    pings = sum(" ping:" in line for line in lines)  # wake-ups of keep-warm before 1.1.0
+    print(f"Warm-ups in this session: {len(warmups) + pings}.")
+    if warmups:
+        print(f"Last warm-up at {warmups[-1][:16]}: {warmups[-1].split(', ', 1)[-1]}.")
     for line in lines[-5:]:
         print(f"  {line}")
 
@@ -105,21 +112,15 @@ def _print_cache_facts(sid):
           f"context ≈ {(context or 0) // 1000}k tokens.")
     if ttl == "5m":
         print("The cache is 5-minute now (API key or over the plan limit): only --idle-min 4.5 can hold it; "
-              "with a larger threshold the hook skips silently.")
+              "with a larger threshold keep-warm skips the session.")
 
 
-def _waiting_hook(sid):
-    """Pid of the keep-warm hook waiting for the session now (its stamp is "<pid>-<time>"), or None."""
-    pid = (kw.read_stamp(sid) or "").split("-")[0]
-    return int(pid) if pid.isdecimal() and kw.pid_alive(int(pid)) else None
-
-
-def _print_sleep_guard(hook_pid):
+def _print_sleep_guard(warmer_pid):
     if not shutil.which("caffeinate"):
         print("Sleep is not managed on this system (no caffeinate): a sleeping machine lets the cache go cold.")
         return
     processes = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout.splitlines()
-    held = hook_pid and any(line.endswith(f"caffeinate -i -w {hook_pid}") for line in processes)
+    held = warmer_pid and any(line.endswith(f"caffeinate -i -w {warmer_pid}") for line in processes)
     print(f"Mac kept from idle sleep now: {'yes' if held else 'no'}.")
 
 
@@ -132,8 +133,13 @@ def _prune_finished():
         if state and state.get("until", 0) < now:
             kw.clear_state(path.stem)
     for path in kw.STATE_DIR.glob("*.stamp"):
-        if kw.valid_session_id(path.stem) and not _waiting_hook(path.stem):
-            kw.clear_stamp(path.stem)  # left by a hook that has exited
+        pid = (kw.read_stamp(path.stem) or "").split("-")[0]
+        if kw.valid_session_id(path.stem) and not (pid.isdecimal() and kw.pid_alive(int(pid))):
+            kw.clear_stamp(path.stem)  # left by a warmer or an old hook that has exited
+    for path in kw.STATE_DIR.glob("*.warmer"):
+        young = now - path.stat().st_mtime < 10  # a warmer starting this moment may not have written its pid
+        if kw.valid_session_id(path.stem) and not young and not warmer.warmer_pid(path.stem):
+            path.unlink(missing_ok=True)
     for path in kw.STATE_DIR.glob("*.log"):
         if kw.valid_session_id(path.stem) and now - path.stat().st_mtime > 7 * 86400:
             path.unlink(missing_ok=True)
