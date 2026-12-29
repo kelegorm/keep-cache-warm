@@ -168,6 +168,28 @@ class WarmerTest(WarmerCase):
         self.assertTrue(failures[0].endswith(" warm failed: claude exited with 1: API Error: 529 overloaded"))
         self.assert_no_traces()
 
+    def test_warm_ups_failing_for_15_minutes_turn_keep_warm_off(self):
+        (self.home.bin / "fail").touch()
+        self.run_warmer(REQUEST_SENT + 50 * MIN + 10, stop=REQUEST_SENT + 3 * 60 * MIN)
+        lines = kw.log_lines(SESSION)
+        self.assertEqual(len([line for line in lines if " warm failed: " in line]), 16, lines)  # minutes 0..15
+        self.assertTrue(lines[-1].endswith(" turned off: warm-ups kept failing for 15 min: claude exited with 1: "
+                                           "API Error: 529 overloaded"), lines[-1])
+        self.assertIsNone(kw.load_state(SESSION))
+
+    def test_a_warm_up_that_succeeds_starts_the_count_of_failures_again(self):
+        fail = self.home.bin / "fail"
+        fail.touch()
+        start = REQUEST_SENT + 50 * MIN + 10
+        success = start + 10 * MIN + 30
+        self.run_warmer(start, stop=success + 64.5 * MIN,
+                        actions=[(start + 10 * MIN + 30, fail.unlink), (success + MIN, fail.touch)])
+        lines = kw.log_lines(SESSION)
+        self.assertEqual(len(self.warm_times()), 1, lines)
+        # 11 failures before the success, then over 13 minutes of failures again: more than 15 minutes in all
+        self.assertGreaterEqual(len([line for line in lines if " warm failed: " in line]), 11 + 14, lines)
+        self.assertFalse(any("turned off:" in line for line in lines), lines)
+
 
 class ClocksGoBackTest(WarmerCase):
     """New York, 1 Nov 2026: 01:00-02:00 local happens twice, and the log's local time reads as the first pass."""

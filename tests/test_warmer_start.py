@@ -1,5 +1,6 @@
 """Real processes: `on` starts one warmer, a second start does nothing, `off` from outside stops it, and the
-prompt hook tells the session of that `off` once, while its own `on` goes untold. The old Stop hook is a no-op.
+prompt hook tells the session of that `off` once, while its own `on` goes untold; the prompt hook restarts a warmer
+that died while keep-warm is on. The old Stop hook is a no-op.
 
 The session's last request is shifted to two minutes ago, so the warmer only waits and never forks.
 """
@@ -63,6 +64,9 @@ class WarmerStartTest(unittest.TestCase):
         self.assertEqual(warmer.warmer_pid(SESSION), pid)
         self.assertIn(f"Warmer running now: yes (pid {pid})", self.script("keep_warm.py", "status", env=own).stdout)
         self.assertEqual(self.notice(), "")  # the session's own changes are not told back
+        log = kw.STATE_DIR / f"{SESSION}.log"
+        self.script("keep_warm.py", "on", "--for", "4h", env=own)
+        self.assertEqual(kw.told_path(SESSION).read_text(), str(log.stat().st_size))  # own `on` moved the point
 
         self.script("keep_warm.py", "off", "--session", SESSION)
         self.wait_for(lambda: not kw.pid_alive(pid) or not warmer._is_warmer(pid, SESSION))
@@ -75,6 +79,22 @@ class WarmerStartTest(unittest.TestCase):
         self.assertEqual(self.notice(), "")
         self.assertEqual(self.home.calls(), [])
         self.assertFalse(any(" warm" in line for line in kw.log_lines(SESSION)))
+
+    def test_the_prompt_hook_restarts_a_warmer_that_died_and_tells_no_old_news(self):
+        kw.save_state(SESSION, {"until": time.time() + 3600, "idle_min": kw.DEFAULT_IDLE_MIN})
+        kw.log(SESSION, "turned off (from outside)")  # old news for a session resumed after the update
+        kw.log(SESSION, "on until 2099-01-01 12:00, wake after 50 min idle (from outside)")
+        self.assertEqual(self.notice(), "")
+        pid = self.wait_for(lambda: warmer.warmer_pid(SESSION))
+        self.addCleanup(self.stop_if_running, pid)
+        self.assertEqual(self.notice(), "")
+        self.assertEqual(warmer.warmer_pid(SESSION), pid)  # a live warmer is left alone
+
+    def test_the_prompt_hook_starts_no_warmer_past_the_deadline(self):
+        kw.save_state(SESSION, {"until": time.time() - 60, "idle_min": kw.DEFAULT_IDLE_MIN})
+        self.assertEqual(self.notice(), "")
+        time.sleep(0.5)
+        self.assertFalse(warmer.lock_path(SESSION).exists())
 
     def test_the_old_stop_hook_is_a_no_op_whatever_it_gets(self):
         kw.save_state(SESSION, {"until": time.time() + 3600, "idle_min": kw.DEFAULT_IDLE_MIN})

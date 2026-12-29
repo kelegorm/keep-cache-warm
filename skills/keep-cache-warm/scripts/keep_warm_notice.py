@@ -5,16 +5,18 @@ Keep-warm can be turned on, moved or turned off for a session from outside it (a
 the warmer itself (the deadline, a missed cache). Without a word about it the agent would go on telling the
 user that the cache is kept warm. Before each prompt this reads the session's log past the point it told last
 and, when the latest change came from outside or by itself, adds one line about it to the agent's context.
-Quick and silent otherwise; it never blocks the prompt.
+It also starts a warmer again, silently, when keep-warm is on but its warmer is gone. Quick; never blocks the prompt.
 """
 
 import json
 import os
 import sys
+import time
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keep_warm_state as kw  # noqa: E402
+import keep_warm_warmer as warmer  # noqa: E402
 
 PREFIX = "keep-cache-warm: "
 
@@ -23,30 +25,47 @@ def main():
     try:
         event = json.load(sys.stdin)
         sid = event.get("session_id") if isinstance(event, dict) else None
-        if kw.valid_session_id(sid):
-            notice = take_notice(sid)
-            if notice:
-                print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
-                                                         "additionalContext": notice}}))
     except Exception:  # noqa: BLE001 - a notice is never worth a failed prompt
+        return 0
+    if not kw.valid_session_id(sid):
+        return 0
+    try:
+        notice = take_notice(sid)
+        if notice:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                     "additionalContext": notice}}))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        revive_warmer(sid)
+    except Exception:  # noqa: BLE001
         pass
     return 0
 
 
+def revive_warmer(sid):
+    """Start a warmer when keep-warm is on but none runs: a reboot, a logout or a kill ended the old one."""
+    state = kw.load_state(sid)
+    if state and state.get("until", 0) > time.time():
+        warmer.ensure_running(sid)
+
+
 def take_notice(sid):
     """The notice about the log lines not told yet, or None; marks them told."""
-    log_path, told_path = kw.STATE_DIR / f"{sid}.log", kw.STATE_DIR / f"{sid}.told"
+    log_path, told_path = kw.STATE_DIR / f"{sid}.log", kw.told_path(sid)
     try:
         data = log_path.read_bytes()
     except OSError:
         return None
+    end = kw.log_end(data)
     try:
         offset = int(told_path.read_text().strip())
     except (OSError, ValueError):
-        offset = 0
+        # A session that never ran this hook (resumed after the update) is not told the log's old news.
+        told_path.write_text(str(end))
+        return None
     if offset > len(data):
         offset = 0  # the log was removed and started again
-    end = data.rfind(b"\n") + 1  # a line still being written is told next time
     if end <= offset:
         return None
     latest = None

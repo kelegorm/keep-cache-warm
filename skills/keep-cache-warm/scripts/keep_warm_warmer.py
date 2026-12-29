@@ -22,6 +22,7 @@ import keep_warm_fork as fork  # noqa: E402
 import keep_warm_state as kw  # noqa: E402
 
 RETRY_SEC = 60
+GIVE_UP_SEC = 15 * 60  # failing this long: a woken Mac has had time to get its network back
 
 
 def main(argv):
@@ -45,6 +46,7 @@ def run(sid):
     started = time.time()
     stamp = f"{os.getpid()}-warmer-{started}"
     retry_at = 0
+    failing_since = None  # first failure of the current run of failed warm-ups
     own_warm = None  # exact epoch of this warmer's last fork: the log's local time is ambiguous when clocks go back
     while True:
         if lock_holder(sid) != os.getpid():
@@ -69,6 +71,7 @@ def run(sid):
         anchor = max(stamps) if stamps else started
         idle, limit = now - anchor, state["idle_min"] * 60
         if idle < limit:
+            failing_since = None  # the session's own request read the cache since: the run of failures is over
             time.sleep(min(60, max(5, (limit - idle) / 2)))
             continue
         if now < retry_at:
@@ -78,8 +81,13 @@ def run(sid):
             read, wrote = fork.warm(sid, transcript)
         except fork.ForkFailed as error:
             kw.log(sid, f"warm failed: {error}")
+            failing_since = now if failing_since is None else failing_since
+            if time.time() - failing_since >= GIVE_UP_SEC:
+                turn_off(sid, f"warm-ups kept failing for {GIVE_UP_SEC // 60} min: {error}")
+                return
             retry_at = time.time() + RETRY_SEC
             continue
+        failing_since = None
         # Stamped with the fork's start: its request goes out seconds later, so this is the safe anchor.
         kw.log(sid, f"warm: idle {idle / 60:.0f} min, read {read}, wrote {wrote}", at=now)
         own_warm = now

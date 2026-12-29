@@ -57,11 +57,13 @@ Keep-warm is per session: turning it on in one session does not affect the other
 - A warm-up that comes late (the Mac slept past the cache's hour) writes the cache again, and warming goes on:
   stopping then would make the next turn pay that write once more. A warm-up that comes on time and still writes
   more than it reads missed the cache (another model or Claude Code than the session's); keep-warm turns off.
+  Warm-ups that keep failing for 15 minutes (time enough for a woken Mac to get its network back) turn it off too.
 - The fork runs with the session's own Claude Code version when the native install keeps it in
   `~/.local/share/claude/versions/`, else with `claude` from `PATH`.
 - The warmer stops at the deadline and on `off`; it does not look at whether the session's process runs.
 - A `UserPromptSubmit` hook tells the session, in one line before its next prompt, when keep-warm was turned off
-  or its deadline moved without it: from outside the session, at the deadline, or after a missed cache.
+  or its deadline moved without it: from outside the session, at the deadline, after a missed cache or failing
+  warm-ups. When keep-warm is on but its warmer is gone (a reboot, a logout, a kill), the same hook starts a new one.
 - State lives in `~/.claude/keep-warm/<session id>.json`, a log of turn-ons and warm-ups in `<session id>.log`.
 
 ## Cost

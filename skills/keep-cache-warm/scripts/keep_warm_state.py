@@ -82,6 +82,25 @@ def log(sid, message, at=None):
         f.write(f"{moment:%Y-%m-%d %H:%M:%S} {message}\n")
 
 
+def told_path(sid):
+    """Byte offset in the session's log up to which the notice hook has told the session."""
+    return _path(sid, ".told")
+
+
+def log_end(data):
+    """Offset past the log's last complete line: a line still being written is read next time."""
+    return data.rfind(b"\n") + 1
+
+
+def mark_told(sid):
+    """Move the told point to the log's end: what the session did itself is not told back."""
+    try:
+        data = _path(sid, ".log").read_bytes()
+    except OSError:
+        return
+    told_path(sid).write_text(str(log_end(data)))
+
+
 def log_lines(sid):
     try:
         return _path(sid, ".log").read_text().splitlines()

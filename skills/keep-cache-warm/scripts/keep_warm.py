@@ -51,6 +51,12 @@ def _whose(args):
     return "" if os.environ.get("CLAUDE_CODE_SESSION_ID") == args.session else kw.FROM_OUTSIDE
 
 
+def _own_change_told(args):
+    """The session reports its own change itself; the notice hook must not tell it back."""
+    if not _whose(args):
+        kw.mark_told(args.session)
+
+
 def turn_on(args):
     previous = kw.load_state(args.session)
     if previous and previous.get("until", 0) < time.time():
@@ -73,10 +79,12 @@ def turn_on(args):
         before = datetime.fromtimestamp(previous["until"])
         kw.log(args.session, f"deadline moved from {before:%Y-%m-%d %H:%M} to {deadline:%Y-%m-%d %H:%M}, "
                              f"wake after {idle_min:g} min idle{_whose(args)}")
+        _own_change_told(args)
         print(f"Keep-warm deadline moved from {_when(before)} to {_when(deadline)} ({left} from now). "
               f"After {idle_min:g} min idle, {NO_WAKEUPS}.")
     else:
         kw.log(args.session, f"on until {deadline:%Y-%m-%d %H:%M}, wake after {idle_min:g} min idle{_whose(args)}")
+        _own_change_told(args)
         print(f"Keep-warm ON until {_when(deadline)} ({left} from now). "
               f"After {idle_min:g} min idle, {NO_WAKEUPS}.")
     warmer.ensure_running(args.session)
@@ -90,6 +98,7 @@ def turn_off(args):
     warmer.stop(args.session)
     if was_on:
         kw.log(args.session, f"turned off{_whose(args)}")
+        _own_change_told(args)
     print("Keep-warm OFF." if was_on else "Keep-warm was already off.")
 
 
@@ -105,7 +114,7 @@ def status(args):
     _print_payback_line(args.session)
     warmer_pid = warmer.warmer_pid(args.session)
     print(f"Warmer running now: yes (pid {warmer_pid})." if warmer_pid else
-          "Warmer running now: no (while keep-warm is on, run `on` again to start one).")
+          "Warmer running now: no (while keep-warm is on, the next prompt or `on` starts one).")
     _print_sleep_guard(warmer_pid)
     lines = kw.log_lines(args.session)
     warmups = [line for line in lines if kw.WARM_MARK in line]
@@ -125,8 +134,8 @@ def _print_cache_facts(sid):
     print(f"Last model reply {_span(time.time() - last_turn)} ago; cache TTL {ttl or 'unknown'}; "
           f"context ≈ {(context or 0) // 1000}k tokens.")
     if ttl == "5m":
-        print("The cache is 5-minute now (API key or over the plan limit): only --idle-min 4.5 can hold it; "
-              "with a larger threshold keep-warm skips the session.")
+        print("The cache is 5-minute now (API key or over the plan limit): only --idle-min under 5 (e.g. 4.5) can "
+              "hold it; with a larger threshold the warmer turns keep-warm off.")
 
 
 def payback(args):
