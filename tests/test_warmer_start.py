@@ -1,6 +1,6 @@
 """Real processes: `on` starts one warmer, a second start does nothing, `off` from outside stops it, and the
-prompt hook tells the session of that `off` once, while its own `on` goes untold; the prompt hook restarts a warmer
-that died while keep-warm is on. The old Stop hook is a no-op.
+prompt hook tells the session of that `off` once, while its own `on` goes untold, and tells a session with no log
+yet of the `on` from outside that creates it; the prompt hook restarts a warmer that died while keep-warm is on. The old Stop hook is a no-op.
 
 The session's last request is shifted to two minutes ago, so the warmer only waits and never forks.
 """
@@ -89,6 +89,15 @@ class WarmerStartTest(unittest.TestCase):
         self.addCleanup(self.stop_if_running, pid)
         self.assertEqual(self.notice(), "")
         self.assertEqual(warmer.warmer_pid(SESSION), pid)  # a live warmer is left alone
+
+    def test_a_session_with_no_log_yet_is_told_of_the_on_that_creates_it(self):
+        self.assertEqual(self.notice(), "")
+        self.script("keep_warm.py", "on", "--for", "2h", "--session", SESSION)
+        pid = self.wait_for(lambda: warmer.warmer_pid(SESSION))
+        self.addCleanup(self.stop_if_running, pid)
+        told = json.loads(self.notice())["hookSpecificOutput"]["additionalContext"]
+        self.assertRegex(told, r"^keep-cache-warm: keep-warm was turned on from outside this session at \d\d:\d\d: "
+                               r"on until \d{4}-\d\d-\d\d \d\d:\d\d\.$")
 
     def test_the_prompt_hook_starts_no_warmer_past_the_deadline(self):
         kw.save_state(SESSION, {"until": time.time() - 60, "idle_min": kw.DEFAULT_IDLE_MIN})

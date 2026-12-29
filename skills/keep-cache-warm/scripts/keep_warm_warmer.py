@@ -23,6 +23,7 @@ import keep_warm_state as kw  # noqa: E402
 
 RETRY_SEC = 60
 GIVE_UP_SEC = 15 * 60  # failing this long: a woken Mac has had time to get its network back
+NEW_RUN_GAP_SEC = 3 * RETRY_SEC  # an attempt this long after the previous failure starts a new run (the Mac slept)
 
 
 def main(argv):
@@ -47,6 +48,7 @@ def run(sid):
     stamp = f"{os.getpid()}-warmer-{started}"
     retry_at = 0
     failing_since = None  # first failure of the current run of failed warm-ups
+    failed_at = None  # end of the latest failed warm-up: a slow fork must not stretch the gap to the next attempt
     own_warm = None  # exact epoch of this warmer's last fork: the log's local time is ambiguous when clocks go back
     while True:
         if lock_holder(sid) != os.getpid():
@@ -81,8 +83,10 @@ def run(sid):
             read, wrote = fork.warm(sid, transcript)
         except fork.ForkFailed as error:
             kw.log(sid, f"warm failed: {error}")
-            failing_since = now if failing_since is None else failing_since
-            if time.time() - failing_since >= GIVE_UP_SEC:
+            if failing_since is None or now - failed_at > NEW_RUN_GAP_SEC:
+                failing_since = now
+            failed_at = time.time()
+            if failed_at - failing_since >= GIVE_UP_SEC:
                 turn_off(sid, f"warm-ups kept failing for {GIVE_UP_SEC // 60} min: {error}")
                 return
             retry_at = time.time() + RETRY_SEC

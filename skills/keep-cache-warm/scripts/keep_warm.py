@@ -212,6 +212,11 @@ def _prune_finished():
         if kw.valid_session_id(path.stem) and now - path.stat().st_mtime > 7 * 86400:
             path.unlink(missing_ok=True)
             (kw.STATE_DIR / f"{path.stem}.told").unlink(missing_ok=True)
+    for path in kw.STATE_DIR.glob("*.told"):
+        # Written by the prompt hook for a session with no log yet; a session that never got one leaves it behind.
+        if kw.valid_session_id(path.stem) and not (kw.STATE_DIR / f"{path.stem}.log").exists() \
+                and now - path.stat().st_mtime > 7 * 86400:
+            path.unlink(missing_ok=True)
 
 
 def _span(seconds):

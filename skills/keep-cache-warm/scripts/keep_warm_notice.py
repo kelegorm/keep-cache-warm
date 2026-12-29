@@ -56,12 +56,16 @@ def take_notice(sid):
     try:
         data = log_path.read_bytes()
     except OSError:
+        if not told_path.exists():
+            # No log yet: whatever it gets from now on is news, so a change from outside that creates it is told.
+            kw.STATE_DIR.mkdir(parents=True, exist_ok=True)
+            told_path.write_text("0")
         return None
     end = kw.log_end(data)
     try:
         offset = int(told_path.read_text().strip())
     except (OSError, ValueError):
-        # A session that never ran this hook (resumed after the update) is not told the log's old news.
+        # The log was there before this session ran the hook (resumed after the update): its old news is not told.
         told_path.write_text(str(end))
         return None
     if offset > len(data):

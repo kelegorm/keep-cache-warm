@@ -73,6 +73,7 @@ class WarmerCase(unittest.TestCase):
         clock = FakeClock(start)
         clock.actions += [*actions, (stop, lambda: kw.clear_state(SESSION))]
         self.enterContext(mock.patch.object(warmer, "time", clock))
+        self.clock = clock
         kw.save_state(SESSION, {"until": start + 10 * 3600, "idle_min": kw.DEFAULT_IDLE_MIN})
         self.assertTrue(warmer.acquire_lock(SESSION))
         warmer.run(SESSION)
@@ -176,6 +177,20 @@ class WarmerTest(WarmerCase):
         self.assertTrue(lines[-1].endswith(" turned off: warm-ups kept failing for 15 min: claude exited with 1: "
                                            "API Error: 529 overloaded"), lines[-1])
         self.assertIsNone(kw.load_state(SESSION))
+
+    def test_a_failure_after_the_mac_slept_starts_a_new_run_of_15_minutes(self):
+        (self.home.bin / "fail").touch()
+        start = REQUEST_SENT + 50 * MIN + 10
+
+        def mac_sleeps_3_hours():
+            self.clock.now += 3 * 60 * MIN
+
+        self.run_warmer(start, stop=start + 4 * 60 * MIN, actions=[(start + 10.5 * MIN, mac_sleeps_3_hours)])
+        lines = kw.log_lines(SESSION)
+        failures = [line for line in lines if " warm failed: " in line]
+        self.assertEqual(len(failures), 11 + 16, lines)  # minutes 0..10, then minutes 0..15 after the wake
+        self.assertTrue(lines[-1].endswith(" turned off: warm-ups kept failing for 15 min: claude exited with 1: "
+                                           "API Error: 529 overloaded"), lines[-1])
 
     def test_a_warm_up_that_succeeds_starts_the_count_of_failures_again(self):
         fail = self.home.bin / "fail"
