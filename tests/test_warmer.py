@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from session_home import FIXTURES, REQUEST_SENT, SESSION, TRACES, SessionHome, kw
+from session_home import ANSWER_MODEL, ANSWER_VERSION, FIXTURES, REQUEST_SENT, SESSION, TRACES, SessionHome, kw
 
 import keep_warm_fork as fork
 import keep_warm_warmer as warmer
@@ -204,6 +204,28 @@ class WarmerTest(WarmerCase):
         # 11 failures before the success, then over 13 minutes of failures again: more than 15 minutes in all
         self.assertGreaterEqual(len([line for line in lines if " warm failed: " in line]), 11 + 14, lines)
         self.assertFalse(any("turned off:" in line for line in lines), lines)
+
+
+class OtherSessionKindsTest(unittest.TestCase):
+    """The fork of a session started through the Agent SDK, and of a transcript with no request rows at all."""
+
+    def fork_argv(self, request, versions=None):
+        home = SessionHome(self, request=request)
+        home.patch(self)
+        if versions:
+            home.fake_claude(home.root / ".local" / "share" / "claude" / "versions" / versions)
+        fork.warm(SESSION, home.transcript)
+        [call] = home.calls(home.root / ".local" / "share" / "claude" / "versions" if versions else None)
+        return call["argv"]
+
+    def test_an_sdk_session_forks_with_its_model_and_effort(self):
+        argv = self.fork_argv("sdk")
+        self.assertEqual(argv[argv.index("--model"):argv.index("--settings")],
+                         ["--model", "claude-opus-5-5", "--effort", "medium"])
+
+    def test_assistant_rows_only_fork_with_their_model_version_and_no_effort(self):
+        argv = self.fork_argv("none", versions=ANSWER_VERSION)
+        self.assertEqual(argv[argv.index("--model"):argv.index("--settings")], ["--model", ANSWER_MODEL])
 
 
 class ClocksGoBackTest(WarmerCase):

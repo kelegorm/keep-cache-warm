@@ -2,7 +2,9 @@
 
 The transcript is the real turn of tests/fixtures/turn_2026-10-29.jsonl (request sent 13:29:37.776Z),
 its "api-request" row replaced by the trimmed real row of Claude Code 2.1.358 (model, effort, version), and the
-launch folder put into its first row. No Claude Code process runs the session: there is no process registry.
+launch folder put into its first row. `request` names another kind of session: "sdk" takes the trimmed real row
+of a session started through the Agent SDK (querySource "sdk", effort medium); "none" drops the "api-request" row
+and gives the assistant rows the model and version, as a transcript with no request rows has them. No Claude Code process runs the session: there is no process registry.
 The fake `claude` records its argv, cwd and env next to itself, leaves the files of TRACES named by the fork's id,
 and prints the trimmed real result of a fork (its ids invented), with the usage of `usage.json` beside it if any.
 HOME is the temporary root, so the real Claude Code versions under ~/.local/share/claude are never found.
@@ -46,6 +48,9 @@ if (here / "fail").exists():
     sys.exit(1)
 print(json.dumps(result))
 """
+REQUEST_ROWS = {"cli": "api_request_row.json", "sdk": "api_request_sdk_row.json"}
+ANSWER_MODEL, ANSWER_VERSION = "claude-sonnet-5-5", "2.1.358"  # of the assistant rows when there is no request row
+
 # What a Claude Code version might still write for a fork despite --no-session-persistence.
 TRACES = ("projects/-project/{id}.jsonl", "projects/-project/{id}/subagents/agent-1.jsonl",
           "session-env/{id}/hook-1.sh", "file-history/{id}/edit-1", "todos/{id}-agent-{id}.json")
@@ -56,7 +61,7 @@ def iso(epoch):
 
 
 class SessionHome:
-    def __init__(self, test, shift=0.0):
+    def __init__(self, test, shift=0.0, request="cli"):
         self.root = Path(tempfile.mkdtemp())
         test.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.config, self.launch, self.bin = self.root / "claude", self.root / "project", self.root / "bin"
@@ -65,7 +70,7 @@ class SessionHome:
         self.fake_claude(self.bin / "claude")
         self.transcript = self.config / "projects" / "-project" / f"{SESSION}.jsonl"
         self.transcript.parent.mkdir(parents=True)
-        self.transcript.write_text("".join(json.dumps(row) + "\n" for row in self._rows(shift)))
+        self.transcript.write_text("".join(json.dumps(row) + "\n" for row in self._rows(shift, request)))
 
     def fake_claude(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -74,12 +79,16 @@ class SessionHome:
         path.chmod(0o755)
         return path
 
-    def _rows(self, shift):
-        request = json.loads((FIXTURES / "api_request_row.json").read_text())
+    def _rows(self, shift, kind):
+        request = json.loads((FIXTURES / REQUEST_ROWS[kind]).read_text()) if kind in REQUEST_ROWS else None
         rows = []
         for row in (json.loads(line) for line in (FIXTURES / "turn_2026-10-29.jsonl").read_text().splitlines()):
             if row["type"] == "api-request":
+                if request is None:
+                    continue
                 row = {**request, "timestamp": row["timestamp"]}
+            elif request is None and row["type"] == "assistant":
+                row = {**row, "version": ANSWER_VERSION, "message": {**row["message"], "model": ANSWER_MODEL}}
             moved = kw._epoch(row["timestamp"]) + shift
             rows.append({**row, "timestamp": iso(moved), "cwd": str(self.launch / "sub") if rows else str(self.launch)})
         return rows

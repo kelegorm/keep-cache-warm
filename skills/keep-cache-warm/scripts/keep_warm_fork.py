@@ -28,7 +28,7 @@ def warm(sid, transcript):
     """Run the fork of the session; return (tokens read from cache, tokens written to cache)."""
     model, effort, version = kw.last_main_params(transcript)
     if not model:
-        raise ForkFailed("no main-thread api-request row with a model in the transcript")
+        raise ForkFailed("no main-thread api-request or assistant row with a model in the transcript")
     folder = kw.launch_folder(transcript)
     if not folder or not Path(folder).is_dir():
         raise ForkFailed("the session's launch folder is missing")  # --resume finds the session by it

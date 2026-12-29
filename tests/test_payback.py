@@ -50,6 +50,12 @@ class HorizonTest(unittest.TestCase):
         self.assertEqual(payback.report(SESSION, now=REQUEST_SENT + 60)["warm_price"], 25686.5)
 
 
+    def test_an_sdk_session_names_its_model(self):
+        SessionHome(self, request="sdk").patch(self)
+        result = payback.report(SESSION, now=REQUEST_SENT + 60)
+        self.assertEqual((result["model"], result["warm_price"]), ("claude-opus-5-5", 25890.5))
+
+
 class DecisionTest(unittest.TestCase):
     def test_reasons_and_until(self):
         now, horizon = 1_000_000_020, 1_000_036_020  # on the minute

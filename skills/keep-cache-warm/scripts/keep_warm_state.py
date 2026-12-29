@@ -147,6 +147,13 @@ def _tail_rows(transcript):
     return rows
 
 
+MAIN_SOURCES = ("repl_main_thread", "sdk")  # querySource of a main-thread request: the CLI's REPL, the Agent SDK
+
+
+def _main_request(row):
+    return row.get("type") == "api-request" and row.get("querySource") in MAIN_SOURCES
+
+
 def last_main_turn(transcript):
     """Facts about the main agent's latest API response.
 
@@ -180,9 +187,9 @@ def last_main_request(transcript):
     """Epoch seconds when the main agent's latest request to the model was sent, or None.
 
     The prompt cache, and Claude Code's idle compaction, count from that moment, not from the end
-    of the answer. Claude Code writes an "api-request" row (querySource "repl_main_thread") as it
-    sends each main-thread request. The other witness is the main-chain user row the latest
-    response answered: the prompt or tool result written just before the request went out.
+    of the answer. Claude Code writes an "api-request" row (querySource "repl_main_thread", or "sdk" in a
+    session of the Agent SDK) as it sends each main-thread request. The other witness is the main-chain user
+    row the latest response answered: the prompt or tool result written just before the request went out.
 
     Both are lower bounds of the send time, so the later of the two wins. That keeps the anchor
     on the latest turn when its request has no "api-request" row (older Claude Code, or a request
@@ -194,7 +201,7 @@ def last_main_request(transcript):
     seen_reply = False
     for row in _tail_rows(transcript) or ():
         kind = row.get("type")
-        if request is None and kind == "api-request" and row.get("querySource") == "repl_main_thread":
+        if request is None and _main_request(row):
             request = _epoch(row.get("timestamp"))
         if answered is not None or row.get("isSidechain"):
             continue
@@ -213,14 +220,20 @@ def last_main_request(transcript):
 def last_main_params(transcript):
     """(model, effort, Claude Code version) of the main thread's latest request, from its "api-request" row.
 
-    (None, None, None) without one. A fork that asks with another model, or through another Claude Code that
+    Without any such row, the model and version of the newest main-chain assistant row, with no effort;
+    (None, None, None) without either. A fork that asks with another model, or through another Claude Code that
     builds the request otherwise, misses the session's cache and writes it all again.
     """
+    answer = None
     for row in _tail_rows(transcript) or ():
-        if row.get("type") == "api-request" and row.get("querySource") == "repl_main_thread":
+        if _main_request(row):
             params = row.get("params") or {}
             return params.get("model"), (params.get("output_config") or {}).get("effort"), row.get("version")
-    return None, None, None
+        message = row.get("message")
+        if answer is None and row.get("type") == "assistant" and not row.get("isSidechain") \
+                and isinstance(message, dict) and message.get("model") and message["model"] != "<synthetic>":
+            answer = (message["model"], None, row.get("version"))
+    return answer or (None, None, None)
 
 
 def launch_folder(transcript):

@@ -1,0 +1,1 @@
+{"type": "api-request", "timestamp": "2026-12-29T23:22:08.536Z", "version": "2.1.358", "querySource": "sdk", "params": {"model": "claude-opus-5-5", "output_config": {"effort": "medium"}}, "cacheControl": [{"path": ["system", 1], "value": {"type": "ephemeral", "ttl": "1h", "scope": "global"}}, {"path": ["messages", 118, "content", 0], "value": {"type": "ephemeral", "ttl": "1h"}}]}
