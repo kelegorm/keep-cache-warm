@@ -5,9 +5,13 @@
       (on again while it is on moves the deadline; --idle-min keeps its current value unless given)
   keep_warm.py off
   keep_warm.py status
+  keep_warm.py payback [--at 18:00 | --for 3h] [--json]   until when warming pays off; with a wait, whether to warm
+
+  --session ID acts for another session; the session's log marks such changes "(from outside)".
 """
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -16,6 +20,7 @@ import time
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import keep_warm_payback as payback_count  # noqa: E402
 import keep_warm_state as kw  # noqa: E402
 import keep_warm_warmer as warmer  # noqa: E402
 
@@ -24,9 +29,11 @@ NO_WAKEUPS = "a background fork of the session refreshes the cache; the session 
 
 def main():
     parser = argparse.ArgumentParser(description="Keep the prompt cache of this session warm")
-    parser.add_argument("action", choices=("on", "off", "status"))
+    parser.add_argument("action", choices=("on", "off", "status", "payback"))
     parser.add_argument("--until", help='until when: "12:00" (the next one) or "2026-10-09 12:00"')
-    parser.add_argument("--for", dest="duration", help="for how long: 3h, 90m (default 12h)")
+    parser.add_argument("--for", dest="duration", help="for how long: 3h, 90m (default 12h); with payback, the wait")
+    parser.add_argument("--at", help='payback: when the session is needed again, "18:00" or "2026-10-09 18:00"')
+    parser.add_argument("--json", action="store_true", help="payback: print JSON")
     parser.add_argument("--idle-min", type=float,
                         help="refresh the cache after this many idle minutes "
                              "(default 50, or the current one when keep-warm is already on)")
@@ -36,7 +43,12 @@ def main():
         sys.exit("no CLAUDE_CODE_SESSION_ID: run this from Bash inside a Claude Code session or pass --session")
     if not kw.valid_session_id(args.session):
         sys.exit(f"bad session id {args.session!r}: only letters, digits, '-' and '_' are allowed")
-    return {"on": turn_on, "off": turn_off, "status": status}[args.action](args)
+    return {"on": turn_on, "off": turn_off, "status": status, "payback": payback}[args.action](args)
+
+
+def _whose(args):
+    """The log mark of a change: none when the session makes it itself, else "(from outside)"."""
+    return "" if os.environ.get("CLAUDE_CODE_SESSION_ID") == args.session else kw.FROM_OUTSIDE
 
 
 def turn_on(args):
@@ -60,15 +72,16 @@ def turn_on(args):
     if previous:
         before = datetime.fromtimestamp(previous["until"])
         kw.log(args.session, f"deadline moved from {before:%Y-%m-%d %H:%M} to {deadline:%Y-%m-%d %H:%M}, "
-                             f"wake after {idle_min:g} min idle")
+                             f"wake after {idle_min:g} min idle{_whose(args)}")
         print(f"Keep-warm deadline moved from {_when(before)} to {_when(deadline)} ({left} from now). "
               f"After {idle_min:g} min idle, {NO_WAKEUPS}.")
     else:
-        kw.log(args.session, f"on until {deadline:%Y-%m-%d %H:%M}, wake after {idle_min:g} min idle")
+        kw.log(args.session, f"on until {deadline:%Y-%m-%d %H:%M}, wake after {idle_min:g} min idle{_whose(args)}")
         print(f"Keep-warm ON until {_when(deadline)} ({left} from now). "
               f"After {idle_min:g} min idle, {NO_WAKEUPS}.")
     warmer.ensure_running(args.session)
     _print_cache_facts(args.session)
+    _print_payback_line(args.session)
 
 
 def turn_off(args):
@@ -76,7 +89,7 @@ def turn_off(args):
     kw.clear_state(args.session)
     warmer.stop(args.session)
     if was_on:
-        kw.log(args.session, "turned off")
+        kw.log(args.session, f"turned off{_whose(args)}")
     print("Keep-warm OFF." if was_on else "Keep-warm was already off.")
 
 
@@ -89,9 +102,10 @@ def status(args):
     else:
         print("Keep-warm OFF.")
     _print_cache_facts(args.session)
+    _print_payback_line(args.session)
     warmer_pid = warmer.warmer_pid(args.session)
     print(f"Warmer running now: yes (pid {warmer_pid})." if warmer_pid else
-          "Warmer running now: no (while keep-warm is on, `on` and the end of every turn start one).")
+          "Warmer running now: no (while keep-warm is on, run `on` again to start one).")
     _print_sleep_guard(warmer_pid)
     lines = kw.log_lines(args.session)
     warmups = [line for line in lines if kw.WARM_MARK in line]
@@ -113,6 +127,51 @@ def _print_cache_facts(sid):
     if ttl == "5m":
         print("The cache is 5-minute now (API key or over the plan limit): only --idle-min 4.5 can hold it; "
               "with a larger threshold keep-warm skips the session.")
+
+
+def payback(args):
+    now = time.time()
+    try:
+        wait = kw.parse_deadline(args.at, args.duration).timestamp() if args.at or args.duration else None
+    except ValueError as error:
+        sys.exit(f"bad wait: {error}")
+    result = payback_count.report(args.session, now, wait)
+    if args.json:
+        print(json.dumps(result))
+        return
+    horizon = _epoch(result["horizon"])
+    if horizon:
+        print(f"Warming pays off until {_when(datetime.fromtimestamp(horizon))} "
+              f"({_span(horizon - now)} from now).")
+    else:
+        print("Warming does not pay off for this session now.")
+    if result["context"]:
+        print(f"It stands on: context ≈ {result['context'] // 1000}k tokens, model {result['model'] or 'unknown'}, "
+              f"cache TTL {result['cache_ttl'] or 'unknown'}; a warm-up costs {result['warm_price']:,.0f} and going "
+              f"cold {result['cold_price']:,.0f} input-token prices, so {result['warm_ups']} warm-ups pay off, one "
+              f"each {result['idle_min']:g} idle minutes from the last request at {_iso_local(result['last_request'])}.")
+    else:
+        print("No model reply with its context size found in the session transcript.")
+    on_until = _epoch(result["on_until"])
+    print(f"Keep-warm is ON until {_when(datetime.fromtimestamp(on_until))}." if on_until else "Keep-warm is OFF.")
+    choice = result.get("decision")
+    if choice:
+        print(f"Decision: warm until {_iso_local(choice['until'])}." if choice["warm"] else
+              f"Decision: do not warm ({choice['why']}).")
+
+
+def _print_payback_line(sid):
+    horizon = _epoch(payback_count.report(sid, time.time())["horizon"])
+    print(f"For reference, not a deadline: warming pays off until {_when(datetime.fromtimestamp(horizon))}." if horizon
+          else "For reference: warming does not pay off for this session now.")
+
+
+def _epoch(iso):
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() if iso else None
+
+
+def _iso_local(iso):
+    return f"{datetime.fromtimestamp(_epoch(iso)):%Y-%m-%d %H:%M}" if iso else "unknown"
 
 
 def _print_sleep_guard(warmer_pid):
@@ -143,6 +202,7 @@ def _prune_finished():
     for path in kw.STATE_DIR.glob("*.log"):
         if kw.valid_session_id(path.stem) and now - path.stat().st_mtime > 7 * 86400:
             path.unlink(missing_ok=True)
+            (kw.STATE_DIR / f"{path.stem}.told").unlink(missing_ok=True)
 
 
 def _span(seconds):

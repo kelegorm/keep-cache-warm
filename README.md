@@ -18,7 +18,7 @@ gets no turn and shows nothing. It goes on until a deadline you set, then turns 
 /plugin install keep-cache-warm@keep-cache-warm
 ```
 
-Start a new session (or run `/reload-plugins`) so the hook and the skill load.
+Start a new session (or run `/reload-plugins`) so the skill and the hook load.
 
 ## Use
 
@@ -36,6 +36,9 @@ keep_warm.py on --for 3h --idle-min 45 # refresh after 45 idle minutes (default 
 keep_warm.py on --until 18:00          # already on: moves the deadline, keeps the threshold
 keep_warm.py off
 keep_warm.py status
+keep_warm.py payback --for 3h          # until when warming pays off; with the wait, whether to warm
+keep_warm.py payback --at 18:00 --json # the same as JSON, for tools
+keep_warm.py on --session <id> ...     # for another session: logged as a change "(from outside)"
 ```
 
 Keep-warm is per session: turning it on in one session does not affect the others.
@@ -51,26 +54,31 @@ Keep-warm is per session: turning it on in one session does not affect the other
   session's own model and effort and with hooks off. The fork reads the cached context, answers with a dot and
   leaves no transcript and no history line; whatever a Claude Code version might still write under the fork's own
   session id (from its JSON output) is removed after it. A real turn of the session moves the next warm-up on by itself.
-- A cache that went cold anyway (the Mac slept) is not revived: the warmer waits for the session's next request.
-- The warmer stops at the deadline, on `off`, and when no Claude Code process runs the session any more. A `Stop`
-  hook, quick and silent, starts a warmer again when keep-warm is on and none runs: after a crash, or in a session
-  resumed later.
+- A warm-up that comes late (the Mac slept past the cache's hour) writes the cache again, and warming goes on:
+  stopping then would make the next turn pay that write once more. A warm-up that comes on time and still writes
+  more than it reads missed the cache (another model or Claude Code than the session's); keep-warm turns off.
+- The fork runs with the session's own Claude Code version when the native install keeps it in
+  `~/.local/share/claude/versions/`, else with `claude` from `PATH`.
+- The warmer stops at the deadline and on `off`; it does not look at whether the session's process runs.
+- A `UserPromptSubmit` hook tells the session, in one line before its next prompt, when keep-warm was turned off
+  or its deadline moved without it: from outside the session, at the deadline, or after a missed cache.
 - State lives in `~/.claude/keep-warm/<session id>.json`, a log of turn-ons and warm-ups in `<session id>.log`.
 
 ## Cost
 
 One warm-up costs about one read of the context from cache plus ~1k tokens written; letting the cache go cold costs
 one write of the whole context, many times more. The session's context no longer grows by wake-up turns. How long
-keep-warm pays off depends on the context and on the model's cache prices; with continuity installed,
-`continuity session warm-payback` counts it for a session.
+keep-warm pays off depends on the context and on the model's cache prices: `keep_warm.py payback` counts it with
+the price table in `keep_warm_payback.py` (a new model is one edit there).
 
 ## Limits
 
 - Useful with the one-hour cache (subscription plans). With the 5-minute cache (API key, or over the plan limit)
-  keep-warm skips the session unless you set `--idle-min` below 5 — about 13 warm-ups an hour, which costs more
+  keep-warm turns off unless you set `--idle-min` below 5 — about 13 warm-ups an hour, which costs more
   than the cold restart it saves.
 - A sleeping computer cannot refresh the cache. On macOS the warmer holds an idle-sleep assertion (`caffeinate -i`)
   while it runs; closing the lid still sleeps the Mac. On other systems sleep is not managed.
+- Closing a session does not stop its warming: whoever closes it (you, or a tool) turns keep-warm off.
 - Requires Python 3 on `PATH` and the `claude` CLI on `PATH` or in `~/.local/bin`. Tested on macOS.
 
 ## License

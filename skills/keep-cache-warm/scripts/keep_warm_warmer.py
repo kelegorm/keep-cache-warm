@@ -3,15 +3,13 @@
 
   keep_warm_warmer.py <session id>
 
-Started detached by `keep_warm.py on` or by the Stop hook. The cache's lifetime runs from the latest
-request that read it: the session's own last request to the model, or the latest warm-up, whichever is
-later. Once `idle_min` minutes have passed since then, the warmer runs a fork of the session that reads the
-cache and resets its lifetime; the session itself gets no turn. It stops at the deadline, when keep-warm is
-turned off, and when no Claude Code process runs the session any more. A cache that went cold anyway (say,
-the Mac slept) is not revived: the warmer waits for the session's next request and goes on from there.
+Started detached by `keep_warm.py on`. The cache's lifetime runs from the latest request that read it: the
+session's own last request to the model, or the latest warm-up, whichever is later. Once `idle_min` minutes
+have passed since then, the warmer runs a fork of the session that reads the cache and resets its lifetime; the
+session itself gets no turn. It warms until the deadline or until keep-warm is turned off, whether or not a
+Claude Code process runs the session: the fork needs only the transcript.
 """
 
-import json
 import os
 import shutil
 import signal
@@ -47,12 +45,11 @@ def run(sid):
     started = time.time()
     stamp = f"{os.getpid()}-warmer-{started}"
     retry_at = 0
-    cold_logged = None
     own_warm = None  # exact epoch of this warmer's last fork: the log's local time is ambiguous when clocks go back
     while True:
         if lock_holder(sid) != os.getpid():
             return  # a racing start replaced the lock; the newer warmer goes on
-        # Sessions started before keep-warm 1.1.0 still run the old Stop hook, which wakes its session
+        # Sessions started before keep-warm 1.1.0 may still run the old Stop hook, which wakes its session
         # unless the stamp is no longer its own: a fresh stamp makes it exit quietly instead.
         kw.write_stamp(sid, stamp)
         state = kw.load_state(sid)
@@ -63,24 +60,14 @@ def run(sid):
             kw.clear_state(sid)
             kw.log(sid, "deadline reached, turned off")
             return
-        if not session_running(sid):
-            kw.log(sid, "no running Claude Code process has this session: warmer stopped")
-            return
         transcript = kw.find_transcript(sid)
         _, ttl, _ = kw.last_main_turn(transcript)
         if ttl == "5m" and state["idle_min"] >= 5:
-            kw.log(sid, f"cache TTL is {ttl} but wake is set after {state['idle_min']:g} min idle: too late, skipping")
+            turn_off(sid, f"cache TTL is {ttl} but wake is set after {state['idle_min']:g} min idle: too late")
             return
         stamps = [t for t in (kw.last_main_request(transcript), kw.last_warm(sid), own_warm) if t is not None]
         anchor = max(stamps) if stamps else started
         idle, limit = now - anchor, state["idle_min"] * 60
-        if idle >= (300 if ttl == "5m" else 3600):
-            if cold_logged != anchor:  # reviving a cold cache costs a full write nobody is waiting for
-                kw.log(sid, f"cache went cold {idle / 60:.0f} min after the last request: "
-                            f"waiting for the session's next request")
-                cold_logged = anchor
-            time.sleep(60)
-            continue
         if idle < limit:
             time.sleep(min(60, max(5, (limit - idle) / 2)))
             continue
@@ -96,27 +83,17 @@ def run(sid):
         # Stamped with the fork's start: its request goes out seconds later, so this is the safe anchor.
         kw.log(sid, f"warm: idle {idle / 60:.0f} min, read {read}, wrote {wrote}", at=now)
         own_warm = now
+        # A late fork (the Mac slept) rewrites a cache that has expired, and that is expected: stopping now would
+        # make the person pay the rewrite again on return. A fork on time that still rewrote missed the cache: its
+        # copy differs from the session's (another model or Claude Code), and more warm-ups would warm that copy.
+        if idle < (300 if ttl == "5m" else 3600) and wrote > read:
+            turn_off(sid, f"the warm-up came on time but missed the cache (read {read}, wrote {wrote})")
+            return
 
 
-def session_running(sid):
-    """Whether a live Claude Code process runs the session, by Claude Code's registry of its processes."""
-    try:
-        files = list(kw.SESSIONS_DIR.glob("*.json")) if kw.SESSIONS_DIR.is_dir() else None
-    except OSError:
-        files = None
-    if files is None:
-        return True  # the registry is undocumented: without it, assume the session is alive
-    for path in files:
-        try:
-            entry = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(entry, dict) or entry.get("sessionId") != sid:
-            continue
-        pid = entry.get("pid")
-        if isinstance(pid, int) and kw.pid_alive(pid):
-            return True
-    return False
+def turn_off(sid, reason):
+    kw.clear_state(sid)
+    kw.log(sid, f"turned off: {reason}")
 
 
 def lock_path(sid):

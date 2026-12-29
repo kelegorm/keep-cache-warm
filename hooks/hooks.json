@@ -1,12 +1,12 @@
 {
   "hooks": {
-    "Stop": [
+    "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/skills/keep-cache-warm/scripts/keep_warm_hook.py",
-            "timeout": 10
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/skills/keep-cache-warm/scripts/keep_warm_notice.py",
+            "timeout": 5
           }
         ]
       }

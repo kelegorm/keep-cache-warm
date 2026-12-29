@@ -10,11 +10,11 @@ from pathlib import Path
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 STATE_DIR = CLAUDE_DIR / "keep-warm"  # this plugin's own folder: only its files live here
 PROJECTS_DIR = CLAUDE_DIR / "projects"
-SESSIONS_DIR = CLAUDE_DIR / "sessions"  # Claude Code's registry of its running processes
 DEFAULT_IDLE_MIN = 50
 DEFAULT_FOR = "12h"
 TAIL_BYTES = 4 * 1024 * 1024
 WARM_MARK = " warm: "
+FROM_OUTSIDE = " (from outside)"  # marks a change made for this session by someone else
 
 
 def valid_session_id(sid):
@@ -192,15 +192,16 @@ def last_main_request(transcript):
 
 
 def last_main_params(transcript):
-    """(model, effort) of the main thread's latest request, from its "api-request" row; (None, None) without one.
+    """(model, effort, Claude Code version) of the main thread's latest request, from its "api-request" row.
 
-    A fork that asks with another model misses the session's cache and writes it all again.
+    (None, None, None) without one. A fork that asks with another model, or through another Claude Code that
+    builds the request otherwise, misses the session's cache and writes it all again.
     """
     for row in _tail_rows(transcript) or ():
         if row.get("type") == "api-request" and row.get("querySource") == "repl_main_thread":
             params = row.get("params") or {}
-            return params.get("model"), (params.get("output_config") or {}).get("effort")
-    return None, None
+            return params.get("model"), (params.get("output_config") or {}).get("effort"), row.get("version")
+    return None, None, None
 
 
 def launch_folder(transcript):

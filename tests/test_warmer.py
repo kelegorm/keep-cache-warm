@@ -4,10 +4,13 @@ The real warmer loop runs in-process; its sleeps advance the clock, and schedule
 of the session, turn-off) happen between its checks. Forks go through the real fork call to the fake
 `claude` of session_home, so the success line in the log is the one the warmer really writes.
 The session's last request went out at 13:29:37.776Z, so its one-hour cache is cold from 14:29:37.776Z.
+No Claude Code process runs the session in any of these tests: the warmer does not ask.
 """
 
 import json
 import os
+import subprocess
+import sys
 import time
 import unittest
 from datetime import datetime
@@ -118,11 +121,42 @@ class WarmerTest(WarmerCase):
         self.assertGreaterEqual(warms[1], REQUEST_SENT + 90 * MIN - 1)
         self.assertLess(warms[1], REQUEST_SENT + 90.5 * MIN)
 
-    def test_cold_cache_is_not_revived(self):
-        clock = self.run_warmer(REQUEST_SENT + 61 * MIN, stop=REQUEST_SENT + 75 * MIN)
+    def test_warms_on_while_the_registry_says_the_sessions_process_is_gone(self):
+        finished = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True,
+                                  text=True).stdout.strip()
+        registry = self.home.config / "sessions" / f"{finished}.json"
+        registry.parent.mkdir()
+        registry.write_text(json.dumps({"pid": int(finished), "sessionId": SESSION, "kind": "interactive"}))
+        self.run_warmer(REQUEST_SENT + 49 * MIN, stop=REQUEST_SENT + 155 * MIN)
+        self.assertEqual(len(self.home.calls()), 3, kw.log_lines(SESSION))  # minutes 50, 100, 150
+
+    def test_the_fork_runs_the_sessions_own_claude_code_version_when_installed(self):
+        versions = self.home.root / ".local" / "share" / "claude" / "versions"
+        self.home.fake_claude(versions / "2.1.358")
+        self.run_warmer(REQUEST_SENT + 49 * MIN, stop=REQUEST_SENT + 53 * MIN)
+        self.assertEqual(len(self.home.calls(versions)), 1)
         self.assertEqual(self.home.calls(), [])
-        self.assertEqual(sum("cache went cold" in line for line in kw.log_lines(SESSION)), 1)
-        self.assertLessEqual(clock.slept, 15)
+
+    def test_a_late_fork_that_rewrote_the_cache_goes_on(self):
+        usage = self.home.bin / "usage.json"
+        usage.write_text(json.dumps({"cache_read_input_tokens": 0, "cache_creation_input_tokens": 469470}))
+        start = REQUEST_SENT + 75 * MIN  # the Mac slept past the cache's hour
+        self.run_warmer(start, stop=start + 52 * MIN, actions=[(start + MIN, usage.unlink)])
+        warms = [line for line in kw.log_lines(SESSION) if " warm: " in line]
+        self.assertEqual(len(warms), 2, kw.log_lines(SESSION))
+        self.assertTrue(warms[0].endswith(" warm: idle 75 min, read 0, wrote 469470"))
+        self.assertFalse(any("turned off:" in line for line in kw.log_lines(SESSION)))
+
+    def test_an_on_time_fork_that_missed_the_cache_turns_keep_warm_off(self):
+        (self.home.bin / "usage.json").write_text(
+            json.dumps({"cache_read_input_tokens": 0, "cache_creation_input_tokens": 342000}))
+        self.run_warmer(REQUEST_SENT + 49 * MIN, stop=REQUEST_SENT + 3 * 60 * MIN)
+        self.assertEqual(len(self.home.calls()), 1)
+        self.assertIsNone(kw.load_state(SESSION))
+        warm, off = kw.log_lines(SESSION)[-2:]
+        self.assertTrue(warm.endswith(" warm: idle 50 min, read 0, wrote 342000"))
+        self.assertTrue(off.endswith(" turned off: the warm-up came on time but missed the cache "
+                                     "(read 0, wrote 342000)"))
 
     def test_failed_fork_is_logged_and_retried_a_minute_later(self):
         (self.home.bin / "fail").touch()

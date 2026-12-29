@@ -1,10 +1,11 @@
-"""A temporary Claude config folder with one running session, and a fake `claude` first on PATH.
+"""A temporary home and Claude config folder with one session, and a fake `claude` first on PATH.
 
 The transcript is the real turn of tests/fixtures/turn_2026-10-29.jsonl (request sent 13:29:37.776Z),
-its "api-request" row replaced by the trimmed real row of Claude Code 2.1.358 (model and effort), and the
-launch folder put into its first row. The process registry lists the test's own pid as the session's.
-The fake `claude` records its argv, cwd and env, leaves the files of TRACES named by the fork's id, and prints
-the trimmed real result of a fork (its ids invented).
+its "api-request" row replaced by the trimmed real row of Claude Code 2.1.358 (model, effort, version), and the
+launch folder put into its first row. No Claude Code process runs the session: there is no process registry.
+The fake `claude` records its argv, cwd and env next to itself, leaves the files of TRACES named by the fork's id,
+and prints the trimmed real result of a fork (its ids invented), with the usage of `usage.json` beside it if any.
+HOME is the temporary root, so the real Claude Code versions under ~/.local/share/claude are never found.
 """
 
 import json
@@ -32,6 +33,8 @@ here = Path(__file__).resolve().parent
 with open(here / "calls.jsonl", "a") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "env": dict(os.environ)}}) + "\\n")
 result = json.loads(Path({result!r}).read_text())
+if (here / "usage.json").exists():
+    result["usage"].update(json.loads((here / "usage.json").read_text()))
 fork, config = result["session_id"], Path(os.environ["CLAUDE_CONFIG_DIR"])
 for name in {traces}:
     path = config / name.format(id=fork)
@@ -57,17 +60,19 @@ class SessionHome:
         self.root = Path(tempfile.mkdtemp())
         test.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.config, self.launch, self.bin = self.root / "claude", self.root / "project", self.root / "bin"
-        for folder in (self.launch, self.bin, self.config / "sessions"):
+        for folder in (self.launch, self.bin):
             folder.mkdir(parents=True)
-        (self.config / "sessions" / f"{os.getpid()}.json").write_text(
-            json.dumps({"pid": os.getpid(), "sessionId": SESSION, "kind": "interactive"}))
-        claude = self.bin / "claude"
-        claude.write_text(FAKE_CLAUDE.format(python=sys.executable, result=str(FIXTURES / "fork_result.json"),
-                                       traces=repr(TRACES)))
-        claude.chmod(0o755)
+        self.fake_claude(self.bin / "claude")
         self.transcript = self.config / "projects" / "-project" / f"{SESSION}.jsonl"
         self.transcript.parent.mkdir(parents=True)
         self.transcript.write_text("".join(json.dumps(row) + "\n" for row in self._rows(shift)))
+
+    def fake_claude(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(FAKE_CLAUDE.format(python=sys.executable, result=str(FIXTURES / "fork_result.json"),
+                                           traces=repr(TRACES)))
+        path.chmod(0o755)
+        return path
 
     def _rows(self, shift):
         request = json.loads((FIXTURES / "api_request_row.json").read_text())
@@ -90,7 +95,7 @@ class SessionHome:
             f.write("".join(json.dumps(row) + "\n" for row in rows))
 
     def env(self):
-        return {**os.environ, "CLAUDE_CONFIG_DIR": str(self.config),
+        return {**os.environ, "CLAUDE_CONFIG_DIR": str(self.config), "HOME": str(self.root),
                 "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}"}
 
     def patch(self, test):
@@ -98,9 +103,9 @@ class SessionHome:
         test.enterContext(mock.patch.dict(os.environ, {**self.env(), "CLAUDE_CODE_SESSION_ID": SESSION,
                                                        "CLAUDE_PID": str(os.getpid()), "CLAUDECODE": "1"}))
         test.enterContext(mock.patch.object(kw, "CLAUDE_DIR", self.config))
-        for name, sub in (("STATE_DIR", "keep-warm"), ("PROJECTS_DIR", "projects"), ("SESSIONS_DIR", "sessions")):
+        for name, sub in (("STATE_DIR", "keep-warm"), ("PROJECTS_DIR", "projects")):
             test.enterContext(mock.patch.object(kw, name, self.config / sub))
 
-    def calls(self):
-        path = self.bin / "calls.jsonl"
+    def calls(self, folder=None):
+        path = (folder or self.bin) / "calls.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []

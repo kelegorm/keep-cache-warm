@@ -1,4 +1,5 @@
-"""One real warmer process per session: the Stop hook starts it, a second start does nothing, `off` stops it.
+"""Real processes: `on` starts one warmer, a second start does nothing, `off` from outside stops it, and the
+prompt hook tells the session of that `off` once, while its own `on` goes untold. The old Stop hook is a no-op.
 
 The session's last request is shifted to two minutes ago, so the warmer only waits and never forks.
 """
@@ -24,8 +25,8 @@ class WarmerStartTest(unittest.TestCase):
         for name in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CLAUDECODE"):
             self.env.pop(name, None)
 
-    def script(self, name, *args, stdin=""):
-        return subprocess.run([sys.executable, str(SCRIPTS / name), *args], input=stdin, env=self.env,
+    def script(self, name, *args, stdin="", env=None):
+        return subprocess.run([sys.executable, str(SCRIPTS / name), *args], input=stdin, env=env or self.env,
                               capture_output=True, text=True, timeout=30)
 
     def wait_for(self, check):
@@ -41,29 +42,47 @@ class WarmerStartTest(unittest.TestCase):
         if warmer._is_warmer(pid, SESSION):
             os.kill(pid, signal.SIGTERM)
 
-    def test_hook_starts_one_warmer_and_off_stops_it(self):
-        kw.save_state(SESSION, {"until": time.time() + 3600, "idle_min": kw.DEFAULT_IDLE_MIN})
-        event = {"session_id": SESSION, "transcript_path": str(self.home.transcript), "hook_event_name": "Stop",
-                 "stop_hook_active": False}
-        hook = self.script("keep_warm_hook.py", stdin=json.dumps(event))
-        self.assertEqual(hook.returncode, 0, hook.stderr)
+    def notice(self):
+        event = {"session_id": SESSION, "transcript_path": str(self.home.transcript), "cwd": str(self.home.launch),
+                 "hook_event_name": "UserPromptSubmit", "prompt": "how is it going?"}
+        run = self.script("keep_warm_notice.py", stdin=json.dumps(event))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return run.stdout
+
+    def test_on_starts_one_warmer_off_from_outside_stops_it_and_the_session_is_told_once(self):
+        own = {**self.env, "CLAUDE_CODE_SESSION_ID": SESSION}
+        on = self.script("keep_warm.py", "on", "--for", "2h", env=own)
+        self.assertIn("the session gets no wake-up turns", on.stdout)
+        self.assertIn("For reference, not a deadline: warming pays off until", on.stdout)
         pid = self.wait_for(lambda: warmer.warmer_pid(SESSION))
         self.addCleanup(self.stop_if_running, pid)
 
         second = self.script("keep_warm_warmer.py", SESSION)
         self.assertEqual(second.returncode, 0, second.stderr)
-        self.script("keep_warm_hook.py", stdin=json.dumps(event))
-        on = self.script("keep_warm.py", "on", "--for", "2h", "--session", SESSION)
-        self.assertIn("the session gets no wake-up turns", on.stdout)
+        self.script("keep_warm.py", "on", "--for", "3h", env=own)
         self.assertEqual(warmer.warmer_pid(SESSION), pid)
-        self.assertIn(f"Warmer running now: yes (pid {pid})", self.script("keep_warm.py", "status", "--session",
-                                                                          SESSION).stdout)
+        self.assertIn(f"Warmer running now: yes (pid {pid})", self.script("keep_warm.py", "status", env=own).stdout)
+        self.assertEqual(self.notice(), "")  # the session's own changes are not told back
 
         self.script("keep_warm.py", "off", "--session", SESSION)
         self.wait_for(lambda: not kw.pid_alive(pid) or not warmer._is_warmer(pid, SESSION))
         self.assertFalse(warmer.lock_path(SESSION).exists())
+        self.assertTrue(kw.log_lines(SESSION)[-1].endswith(" turned off (from outside)"))
+        told = json.loads(self.notice())["hookSpecificOutput"]
+        self.assertEqual(told["hookEventName"], "UserPromptSubmit")
+        self.assertRegex(told["additionalContext"],
+                         r"^keep-cache-warm: keep-warm was turned off from outside this session at \d\d:\d\d\.$")
+        self.assertEqual(self.notice(), "")
         self.assertEqual(self.home.calls(), [])
         self.assertFalse(any(" warm" in line for line in kw.log_lines(SESSION)))
+
+    def test_the_old_stop_hook_is_a_no_op_whatever_it_gets(self):
+        kw.save_state(SESSION, {"until": time.time() + 3600, "idle_min": kw.DEFAULT_IDLE_MIN})
+        event = json.dumps({"session_id": SESSION, "hook_event_name": "Stop", "stop_hook_active": False})
+        for stdin in (event, "", "not json"):
+            hook = self.script("keep_warm_hook.py", stdin=stdin)
+            self.assertEqual((hook.returncode, hook.stdout, hook.stderr), (0, "", ""))
+        self.assertIsNone(warmer.warmer_pid(SESSION))
 
 
 if __name__ == "__main__":

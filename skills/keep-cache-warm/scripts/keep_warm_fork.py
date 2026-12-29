@@ -8,6 +8,7 @@ still write under the fork's own id is removed after each fork.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,13 +26,13 @@ class ForkFailed(Exception):
 
 def warm(sid, transcript):
     """Run the fork of the session; return (tokens read from cache, tokens written to cache)."""
-    model, effort = kw.last_main_params(transcript)
+    model, effort, version = kw.last_main_params(transcript)
     if not model:
         raise ForkFailed("no main-thread api-request row with a model in the transcript")
     folder = kw.launch_folder(transcript)
     if not folder or not Path(folder).is_dir():
         raise ForkFailed("the session's launch folder is missing")  # --resume finds the session by it
-    claude = find_claude()
+    claude = find_claude(version)
     if not claude:
         raise ForkFailed("claude CLI not found on PATH or in ~/.local/bin")
     command = [claude, "-p", "--resume", sid, "--fork-session", "--no-session-persistence", "--model", model]
@@ -85,7 +86,12 @@ def remove_traces(result, sid):
             pass  # a leftover is not worth failing a warm-up that already happened
 
 
-def find_claude():
+def find_claude(version=None):
+    """The session's own Claude Code version when it is installed natively, else `claude` from PATH or ~/.local/bin."""
+    if isinstance(version, str) and re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+_-]*", version):
+        own = Path.home() / ".local" / "share" / "claude" / "versions" / version  # the native install keeps each version
+        if own.is_file() and os.access(own, os.X_OK):
+            return str(own)
     found = shutil.which("claude")
     if found:
         return found
