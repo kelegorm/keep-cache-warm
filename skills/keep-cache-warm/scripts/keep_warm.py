@@ -6,6 +6,7 @@
   keep_warm.py off
   keep_warm.py status
   keep_warm.py payback [--at 18:00 | --for 3h] [--json]   until when warming pays off; with a wait, whether to warm
+  keep_warm.py revive [--json]   start the warmers of all sessions still on whose warmer is gone (after a reboot)
 
   --session ID acts for another session; the session's log marks such changes "(from outside)".
 """
@@ -29,16 +30,18 @@ NO_WAKEUPS = "a background fork of the session refreshes the cache; the session 
 
 def main():
     parser = argparse.ArgumentParser(description="Keep the prompt cache of this session warm")
-    parser.add_argument("action", choices=("on", "off", "status", "payback"))
+    parser.add_argument("action", choices=("on", "off", "status", "payback", "revive"))
     parser.add_argument("--until", help='until when: "12:00" (the next one) or "2026-10-09 12:00"')
     parser.add_argument("--for", dest="duration", help="for how long: 3h, 90m (default 12h); with payback, the wait")
     parser.add_argument("--at", help='payback: when the session is needed again, "18:00" or "2026-10-09 18:00"')
-    parser.add_argument("--json", action="store_true", help="payback: print JSON")
+    parser.add_argument("--json", action="store_true", help="payback, revive: print JSON")
     parser.add_argument("--idle-min", type=float,
                         help="refresh the cache after this many idle minutes "
                              "(default 50, or the current one when keep-warm is already on)")
     parser.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     args = parser.parse_args()
+    if args.action == "revive":
+        return revive(args)
     if not args.session:
         sys.exit("no CLAUDE_CODE_SESSION_ID: run this from Bash inside a Claude Code session or pass --session")
     if not kw.valid_session_id(args.session):
@@ -124,6 +127,29 @@ def status(args):
         print(f"Last warm-up at {warmups[-1][:16]}: {warmups[-1].split(', ', 1)[-1]}.")
     for line in lines[-5:]:
         print(f"  {line}")
+
+
+def revive(args):
+    """Start a warmer for every session still on whose warmer is gone, e.g. after a reboot; for a login service.
+
+    Changes no state and writes nothing to the sessions' logs, as the prompt hook's revive does."""
+    now, started, running = time.time(), [], []
+    for path in sorted(kw.STATE_DIR.glob("*.json")):
+        sid = path.stem
+        state = kw.load_state(sid) if kw.valid_session_id(sid) else None
+        if not isinstance(state, dict) or not isinstance(state.get("until"), (int, float)) or state["until"] <= now:
+            continue
+        pid = warmer.warmer_pid(sid)
+        if pid:
+            running.append(sid)
+        else:
+            pid = warmer.ensure_running(sid)
+            started.append(sid)
+        if not args.json:
+            print(f"{sid}: warmer {'already running' if sid in running else 'started'} (pid {pid})")
+    if args.json:
+        print(json.dumps({"started": started, "running": running}))
+    return 0
 
 
 def _print_cache_facts(sid):

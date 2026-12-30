@@ -1,4 +1,4 @@
-"""Real processes: `on` starts one warmer, a second start does nothing, `off` from outside stops it, and the
+"""Real processes: `on` starts one warmer, `revive` starts the warmers of sessions still on, a second start does nothing, `off` from outside stops it, and the
 prompt hook tells the session of that `off` once, while its own `on` goes untold, and tells a session with no log
 yet of the `on` from outside that creates it; the prompt hook restarts a warmer that died while keep-warm is on. The old Stop hook is a no-op.
 
@@ -98,6 +98,22 @@ class WarmerStartTest(unittest.TestCase):
         told = json.loads(self.notice())["hookSpecificOutput"]["additionalContext"]
         self.assertRegex(told, r"^keep-cache-warm: keep-warm was turned on from outside this session at \d\d:\d\d: "
                                r"on until \d{4}-\d\d-\d\d \d\d:\d\d\.$")
+
+    def test_revive_starts_the_warmers_of_sessions_still_on_and_leaves_running_ones_alone(self):
+        past = "0b8da6d3-0000-4000-8000-000000000000"
+        kw.save_state(SESSION, {"until": time.time() + 3600, "idle_min": kw.DEFAULT_IDLE_MIN})
+        kw.save_state(past, {"until": time.time() - 60, "idle_min": kw.DEFAULT_IDLE_MIN})
+        (kw.STATE_DIR / "not a session.json").write_text("{}")
+        first = self.script("keep_warm.py", "revive")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        pid = self.wait_for(lambda: warmer.warmer_pid(SESSION))
+        self.addCleanup(self.stop_if_running, pid)
+        self.assertEqual(first.stdout, f"{SESSION}: warmer started (pid {pid})\n")
+        second = self.script("keep_warm.py", "revive", "--json")
+        self.assertEqual((second.returncode, json.loads(second.stdout)), (0, {"started": [], "running": [SESSION]}))
+        self.assertEqual(warmer.warmer_pid(SESSION), pid)
+        self.assertFalse(warmer.lock_path(past).exists())
+        self.assertEqual(kw.log_lines(SESSION), [])
 
     def test_the_prompt_hook_starts_no_warmer_past_the_deadline(self):
         kw.save_state(SESSION, {"until": time.time() - 60, "idle_min": kw.DEFAULT_IDLE_MIN})

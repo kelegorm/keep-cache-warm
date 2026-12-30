@@ -39,6 +39,7 @@ keep_warm.py status
 keep_warm.py payback --for 3h          # until when warming pays off; with the wait, whether to warm
 keep_warm.py payback --at 18:00 --json # the same as JSON, for tools
 keep_warm.py on --session <id> ...     # for another session: logged as a change "(from outside)"
+keep_warm.py revive [--json]           # all sessions: start the warmers a reboot ended, for a login service
 ```
 
 Keep-warm is per session: turning it on in one session does not affect the others.
