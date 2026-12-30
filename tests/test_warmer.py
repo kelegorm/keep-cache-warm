@@ -101,6 +101,7 @@ class WarmerTest(WarmerCase):
         for name in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CLAUDECODE"):
             self.assertNotIn(name, call["env"])
         self.assertEqual(call["env"]["CLAUDE_CONFIG_DIR"], str(self.home.config))
+        self.assertEqual(call["env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
         self.assert_no_traces()
 
     def test_a_real_turn_after_a_warm_moves_the_next_warm(self):

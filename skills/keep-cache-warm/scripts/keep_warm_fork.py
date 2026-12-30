@@ -40,6 +40,7 @@ def warm(sid, transcript):
         command += ["--effort", effort]
     command += ["--settings", '{"disableAllHooks":true}', "--max-turns", "1", "--output-format", "json", PROMPT]
     env = {key: value for key, value in os.environ.items() if key not in SESSION_ENV}
+    env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"  # a changed MEMORY.md would be re-sent whole on every resume and written to the cache
     try:
         process = subprocess.Popen(command, cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

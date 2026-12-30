@@ -1,6 +1,6 @@
 {
   "name": "keep-cache-warm",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "Keeps the prompt cache of a waiting Claude Code session warm until a deadline you set: before the one-hour cache expires, a background headless fork of the session reads the cache, and the session itself gets no wake-up turns.",
   "author": {
     "name": "kelegorm",
